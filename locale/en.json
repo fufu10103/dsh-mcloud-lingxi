@@ -6,26 +6,5 @@
   },
   "provider": {
     "name": "China Mobile Cloud Lingxi"
-  },
-  "settings.mcloudLingxi": {
-    "nav": "Mobile Cloud",
-    "title": "China Mobile Cloud Lingxi",
-    "intro": "Sign in once and Lingxi's models appear in the model picker.",
-    "loading": "Reading sign-in state…",
-    "readFailed": "Cannot read sign-in state: {reason}",
-    "signedIn": "Signed in: {masked}",
-    "saved": "a saved token",
-    "signedOut": "Not signed in yet.",
-    "tokenLabel": "Basic token",
-    "tokenPlaceholder": "Paste Basic … or its base64 payload",
-    "tokenHelp": "Take the Basic value from the cloud disk login response. The base64 payload alone, or mobile:phone:token, works too.",
-    "save": "Save token",
-    "saving": "Saving…",
-    "clear": "Sign out",
-    "saved2": "Token saved. The next turn uses it immediately.",
-    "cleared": "Token cleared.",
-    "emptyToken": "Paste a token first.",
-    "saveFailed": "Save failed: {reason}",
-    "browserNote": "To sign in with a phone number and SMS code, run /mcloud-login in the conversation; it opens a browser window."
   }
 }

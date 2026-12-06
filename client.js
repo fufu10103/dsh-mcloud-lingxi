@@ -12,6 +12,60 @@ window.__ModuleLoader__.load({
     /** The credential reference the Host half reads the token from. */
     const CREDENTIAL_REF = 'MCLOUD_API_KEY'
 
+    /**
+     * This section's copy, one dictionary per language.
+     *
+     * Registered at run time rather than shipped as a `locale/*.json` resource.
+     * A bundle's locale files describe the plugin entry — its title and
+     * description on the Plugins page — while a settings section's own strings
+     * have to arrive through the locale service, or the card renders raw keys
+     * like `title` and `signedIn`.
+     */
+    const COPY = {
+      zh: {
+        nav: '移动云盘',
+        title: '移动云盘灵犀',
+        intro: '登录一次，灵犀的模型就会出现在模型选择器里。',
+        loading: '正在读取登录状态…',
+        readFailed: '读不到登录状态：{reason}',
+        signedIn: '已登录：{masked}',
+        savedToken: '已保存的令牌',
+        signedOut: '还没有登录。',
+        tokenLabel: 'Basic 令牌',
+        tokenPlaceholder: '粘贴 Basic … 或它的 Base64 部分',
+        tokenHelp: '从云盘登录响应里取 Basic 那一条。也可以只粘 Base64 部分，或 mobile:手机号:令牌。',
+        save: '保存令牌',
+        saving: '保存中…',
+        clear: '退出登录',
+        saved: '令牌已保存，下一轮对话立刻生效。',
+        cleared: '已清除令牌。',
+        emptyToken: '先粘贴一条令牌。',
+        saveFailed: '保存失败：{reason}',
+        browserNote: '想用手机号验证码登录，在对话里运行 /mcloud-login；它会开一个浏览器窗口。',
+      },
+      en: {
+        nav: 'Mobile Cloud',
+        title: 'China Mobile Cloud Lingxi',
+        intro: "Sign in once and Lingxi's models appear in the model picker.",
+        loading: 'Reading sign-in state…',
+        readFailed: 'Cannot read sign-in state: {reason}',
+        signedIn: 'Signed in: {masked}',
+        savedToken: 'a saved token',
+        signedOut: 'Not signed in yet.',
+        tokenLabel: 'Basic token',
+        tokenPlaceholder: 'Paste Basic … or its base64 payload',
+        tokenHelp: 'Take the Basic value from the cloud disk login response. The base64 payload alone, or mobile:phone:token, works too.',
+        save: 'Save token',
+        saving: 'Saving…',
+        clear: 'Sign out',
+        saved: 'Token saved. The next turn uses it immediately.',
+        cleared: 'Token cleared.',
+        emptyToken: 'Paste a token first.',
+        saveFailed: 'Save failed: {reason}',
+        browserNote: 'To sign in with a phone number and SMS code, run /mcloud-login in the conversation; it opens a browser window.',
+      },
+    }
+
     /** Fill `{name}` placeholders in one localized string. */
     function fill(template, values) {
       if (!values) return template
@@ -76,7 +130,7 @@ window.__ModuleLoader__.load({
             return
           }
           setDraft('')
-          setMessage({ kind: 'ok', text: t('saved2') })
+          setMessage({ kind: 'ok', text: t('saved') })
           await describe()
         } finally {
           setBusy(false)
@@ -113,7 +167,7 @@ window.__ModuleLoader__.load({
       }
 
       const statusLine = state.configured
-        ? h('p', { className: 'mcloud-status' }, fill(t('signedIn'), { masked: state.masked || t('saved') }))
+        ? h('p', { className: 'mcloud-status' }, fill(t('signedIn'), { masked: state.masked || t('savedToken') }))
         : h('p', { className: 'mcloud-status mcloud-status-out' }, t('signedOut'))
 
       const input = h('input', {
@@ -251,6 +305,11 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale', 'remote', 'remote.credentials'],
       apply(ctx) {
+        // Registering the copy is what makes `t()` resolve real text: without
+        // it the locale service returns the key itself and the card renders
+        // identifiers instead of sentences.
+        ctx.effect(() => ctx.locale.register(LOCALE_NAMESPACE, COPY), 'mcloud-lingxi: section copy')
+
         const boundT = ctx.locale.bind(LOCALE_NAMESPACE)
         const t = (key, values) => fill(boundT(key), values)
         const injectSection = createInjector(ctx, t)

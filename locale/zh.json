@@ -6,26 +6,5 @@
   },
   "provider": {
     "name": "移动云盘灵犀"
-  },
-  "settings.mcloudLingxi": {
-    "nav": "移动云盘",
-    "title": "移动云盘灵犀",
-    "intro": "登录一次，灵犀的模型就会出现在模型选择器里。",
-    "loading": "正在读取登录状态…",
-    "readFailed": "读不到登录状态：{reason}",
-    "signedIn": "已登录：{masked}",
-    "saved": "已保存的令牌",
-    "signedOut": "还没有登录。",
-    "tokenLabel": "Basic 令牌",
-    "tokenPlaceholder": "粘贴 Basic … 或它的 Base64 部分",
-    "tokenHelp": "从云盘登录响应里取 Basic 那一条。也可以只粘 Base64 部分，或 mobile:手机号:令牌。",
-    "save": "保存令牌",
-    "saving": "保存中…",
-    "clear": "退出登录",
-    "saved2": "令牌已保存，下一轮对话立刻生效。",
-    "cleared": "已清除令牌。",
-    "emptyToken": "先粘贴一条令牌。",
-    "saveFailed": "保存失败：{reason}",
-    "browserNote": "想用手机号验证码登录，在对话里运行 /mcloud-login；它会开一个浏览器窗口。"
   }
 }
