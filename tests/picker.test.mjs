@@ -58,6 +58,9 @@ test('a model without the capability bit advertises no reasoning control', async
 
 test('resolving a model does not throw when signed out', async () => {
   const model = await signedOutAdapter().resolveModel('mcloud', 'unknown-model')
+  // The id stays bare: it is the routing key the gateway is asked for, so it
+  // must never carry display decoration.
   assert.equal(model.id, 'unknown-model')
-  assert.equal(model.name, 'unknown-model')
+  // The name is display text and carries the capability marker instead.
+  assert.match(model.name, /^unknown-model/)
 })

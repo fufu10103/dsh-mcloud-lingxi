@@ -446,6 +446,32 @@ export function thinkingCapable(entry) {
 }
 
 /**
+ * The model name shown in the picker, marked with its thinking capability.
+ *
+ * The bit is not guessable from the name: `huoshan_deepseek_v4_1_flash` cannot
+ * think while `blian_deepseek_v4_flash` can, so a user looking at two DeepSeek
+ * entries had no way to know why only one of them offered the effort control.
+ * Spelling it out in the name answers that where the question is asked — in the
+ * picker — instead of requiring the account payload to be inspected.
+ *
+ * The marker is derived from {@link thinkingCapable}, the same predicate that
+ * decides whether the control is published, so the label and the control can
+ * never disagree.
+ *
+ * @param entry the catalogue row for one model, if the account reported one.
+ * @param fallbackName the name to use when the catalogue has none.
+ * @returns the display name with its capability marker.
+ */
+export function labelledModelName(entry, fallbackName) {
+  const base = String(entry?.name || fallbackName || '').trim()
+  if (!base) return base
+  // Idempotent: a name that already carries a marker is not marked twice, so a
+  // cached or re-derived entry cannot accumulate suffixes.
+  if (/[（(]可思考[）)]$/.test(base) || /[（(]无思考[）)]$/.test(base)) return base
+  return thinkingCapable(entry) ? `${base}（可思考）` : `${base}（无思考）`
+}
+
+/**
  * The provider route id this adapter owns.
  */
 export const PROVIDER_ID = 'mcloud'
@@ -488,7 +514,7 @@ export class MCloudAdapter extends LlmAdapter {
       .map((model) => ({
         provider,
         id: model.code,
-        name: model.name || model.code,
+        name: labelledModelName(model, model.code),
         inputModalities: ['text'],
       }))
   }
@@ -529,7 +555,7 @@ export class MCloudAdapter extends LlmAdapter {
     return {
       provider,
       id: model,
-      name: entry?.name || model,
+      name: labelledModelName(entry, model),
       inputModalities: ['text'],
       context: { contextWindow: contextWindowOf(entry) },
       ...supportsThinking ? { reasoning: REASONING_LEVELS } : {},
