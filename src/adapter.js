@@ -382,45 +382,41 @@ async function* runTurn({ authorization, options, modelCode, thinking, modelInfo
 /**
  * The context window to advertise for one model.
  *
- * Two facts make this a conversion rather than a copy.
+ * This number is **not** derived from the gateway's `maxInputLength`, and the
+ * mistake of deriving it that way is worth recording.
  *
- * The gateway's `maxInputLength` is a **character** ceiling on the current turn
- * only; history goes in the unchecked `prompt` slot, so the conversation this
- * plugin can actually serve is bounded by what the model can hold in tokens, not
- * by that number. But a model that reports no window at all cannot be selected
- * at all, so a floor is required.
+ * `maxInputLength` limits the characters of the *current turn* only — the
+ * `dialogue` slot. History travels in `prompt`, which the gateway does not
+ * length-check at all. So it says nothing about how much conversation this route
+ * can carry, and using it as a context window produced a number that was too
+ * small for a conversation that already existed: compaction then had no range to
+ * reduce and every model switch was refused.
  *
- * `CHARS_PER_TOKEN` is 1.5: Chinese runs near one character per token and Latin
- * near four, so a value between them never over-promises. Under-promising costs
- * an earlier compaction; over-promising costs a rejected request, so the
- * conservative direction is the correct one.
+ * What the window is actually for is telling DSH how much history to keep before
+ * compacting. The gateway accepts a very large prompt (hundreds of thousands of
+ * characters are answered normally), so a generous window is both honest and
+ * useful: it keeps long conversations intact instead of compacting them early.
  *
- * The floor is imposed by the compaction layer, not by taste. Before switching
- * to a model, DSH computes its pressure budget as
- *
- *     window − reservedCompletionTokens − headroomTokens
- *
- * where `headroomTokens` defaults to 65536. A window at or below that sum has no
- * pressure budget and the switch is refused outright, which is what a floor of
- * 32000 produced. {@link MINIMUM_CONTEXT_WINDOW} sits above the default headroom
- * plus a typical output reservation, so the arithmetic holds for every model.
+ * The value is therefore a fixed capacity for the route, and every model gets
+ * it. A per-model number here would only repeat the mistake above — the account
+ * reports no usable token window, so there is nothing to differentiate them by.
  */
-const CHARS_PER_TOKEN = 1.5
-/**
- * The smallest window that leaves a real pressure budget.
- *
- * 65536 of compaction headroom plus room for the output a request may reserve.
- * A smaller number is not a smaller promise — it is a model that cannot be
- * selected.
- */
-const MINIMUM_CONTEXT_WINDOW = 96_000
-const MAXIMUM_CONTEXT_WINDOW = 256_000
+const CONTEXT_WINDOW_TOKENS = 256_000
 
+/**
+ * A per-model hint is kept only to pick between "the route can obviously hold
+ * more" and the default; it never lowers the advertised capacity.
+ *
+ * @param entry the catalogue row for one model, if the account reported one.
+ * @returns the context window to publish.
+ */
 export function contextWindowOf(entry) {
   const characters = Number(entry?.context) || 0
-  if (!characters) return MINIMUM_CONTEXT_WINDOW
-  const tokens = Math.floor(characters / CHARS_PER_TOKEN)
-  return Math.min(MAXIMUM_CONTEXT_WINDOW, Math.max(MINIMUM_CONTEXT_WINDOW, tokens))
+  // A turn ceiling above ~380k characters means the route is serving a very
+  // large model, so the window is raised rather than capped — the gateway's own
+  // prompt limit is far above this.
+  if (characters > 380_000) return Math.min(1_000_000, Math.floor(characters / 1.5))
+  return CONTEXT_WINDOW_TOKENS
 }
 
 /** The provider route id this adapter owns. */
