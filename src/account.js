@@ -56,8 +56,27 @@ function recall(cache, key) {
 }
 
 /** Forget everything learned about one token, after it stops working. */
+/**
+ * The cache key for one caller.
+ *
+ * The credential alone is the identity, because that is what the gateway keys
+ * its own account state by. Two different tokens are two different accounts even
+ * on one host, and one token is one account even across a restart.
+ */
+function cacheKeyOf(authorization) {
+  return String(authorization ?? '')
+}
+
+/**
+ * Forget everything learned about one token.
+ *
+ * Called when a token stops working, and by tests that point the same token at a
+ * fresh gateway: without this, a catalogue cached from the previous endpoint
+ * would answer for the new one, and the symptom is a model that "does not exist"
+ * even though the new endpoint serves it.
+ */
 export function forgetAccount(authorization) {
-  const key = String(authorization ?? '')
+  const key = cacheKeyOf(authorization)
   userIdCache.delete(key)
   catalogCache.delete(key)
   activeModelCache.delete(key)
@@ -104,8 +123,11 @@ export async function accountModels({ authorization, signal, fetchImpl = fetch }
       code: String(item.modelCode || item.modelType || item.code || '').trim(),
       name: String(item.description || item.name || '').trim(),
       kind: 'chat',
-      thinking: item.enableSetThinking !== false,
-      search: item.enableNetworkSearch !== false,
+      // Positive test, matching `thinkingCapable` in the adapter: a field the
+      // account did not send means the model's capability is unproven, and an
+      // unproven capability must not become a control that does nothing.
+      thinking: item.enableSetThinking === true,
+      search: item.enableNetworkSearch === true,
       current: item.defaultMode === 1,
       // `maxInputLength` is a character ceiling on `dialogue`, not a token count.
       context: Number(item.maxInputLength) || 0,

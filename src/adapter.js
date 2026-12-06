@@ -419,7 +419,35 @@ export function contextWindowOf(entry) {
   return CONTEXT_WINDOW_TOKENS
 }
 
-/** The provider route id this adapter owns. */
+/**
+ * Whether a model may be offered the reasoning control.
+ *
+ * The account reports `enableSetThinking` per model, and that bit is the whole
+ * answer: a model without it receives `enableModelThinking: false` on every
+ * request, which the gateway's own protocol notes confirm. Offering the control
+ * there would be a switch that changes nothing — worse than no control, because
+ * it claims a capability the model does not have.
+ *
+ * The test is positive (`=== true`), not permissive, and that direction is
+ * deliberate. A permissive test treats an *absent* field as support, so a change
+ * in the account payload would silently attach the control to every model,
+ * including ones that cannot think. The positive test fails the other way: a
+ * changed payload hides the control everywhere, which is visibly wrong and
+ * therefore fixable. Only one of those two failures is safe.
+ *
+ * A model absent from the catalogue entirely is treated as incapable for the
+ * same reason: nothing vouches for it.
+ *
+ * @param entry the catalogue row for one model, if the account reported one.
+ * @returns whether the reasoning control should be published.
+ */
+export function thinkingCapable(entry) {
+  return entry?.thinking === true
+}
+
+/**
+ * The provider route id this adapter owns.
+ */
 export const PROVIDER_ID = 'mcloud'
 
 /**
@@ -497,7 +525,7 @@ export class MCloudAdapter extends LlmAdapter {
     } catch {
       entry = fallbackModels().find((candidate) => candidate.code === model)
     }
-    const supportsThinking = entry?.thinking !== false
+    const supportsThinking = thinkingCapable(entry)
     return {
       provider,
       id: model,
@@ -525,7 +553,7 @@ export class MCloudAdapter extends LlmAdapter {
     // bit, and the user must not have chosen `off`. An absent choice keeps the
     // old behaviour (thinking on) rather than silently turning it off, because
     // a caller that never touches the control still expects what it got before.
-    const capable = modelInfo.thinking !== false
+    const capable = thinkingCapable(modelInfo)
     const thinking = capable && options.reasoningEffort !== 'off'
 
     try {

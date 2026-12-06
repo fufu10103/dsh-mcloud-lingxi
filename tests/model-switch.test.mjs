@@ -64,14 +64,14 @@ async function withGateway(run, { onSwitch } = {}) {
     await new Promise((resolve) => server.close(resolve))
     process.env.MCLOUD_AI_BASE = ''
     process.env.MCLOUD_USER_BASE = ''
-    forgetAccount('Basic tokentokentokentoken')
+    forgetAccount('Basic switchswitchswitchsw')
   }
 }
 
 function adapter() {
   return new MCloudAdapter({
     displayName: '灵犀',
-    readCredential: async () => ({ authorization: 'Basic tokentokentokentoken' }),
+    readCredential: async () => ({ authorization: 'Basic switchswitchswitchsw' }),
   })
 }
 
