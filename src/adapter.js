@@ -395,14 +395,26 @@ async function* runTurn({ authorization, options, modelCode, thinking, modelInfo
  * an earlier compaction; over-promising costs a rejected request, so the
  * conservative direction is the correct one.
  *
- * The floor exists because a small model's ceiling (九天 reports 9000) would
- * otherwise advertise a window so small that DSH would compact on the first
- * message, which is both useless and wrong: that 9000 only limits the current
- * turn, and the plugin already keeps the turn well inside it.
+ * The floor is imposed by the compaction layer, not by taste. Before switching
+ * to a model, DSH computes its pressure budget as
+ *
+ *     window − reservedCompletionTokens − headroomTokens
+ *
+ * where `headroomTokens` defaults to 65536. A window at or below that sum has no
+ * pressure budget and the switch is refused outright, which is what a floor of
+ * 32000 produced. {@link MINIMUM_CONTEXT_WINDOW} sits above the default headroom
+ * plus a typical output reservation, so the arithmetic holds for every model.
  */
 const CHARS_PER_TOKEN = 1.5
-const MINIMUM_CONTEXT_WINDOW = 32_000
-const MAXIMUM_CONTEXT_WINDOW = 200_000
+/**
+ * The smallest window that leaves a real pressure budget.
+ *
+ * 65536 of compaction headroom plus room for the output a request may reserve.
+ * A smaller number is not a smaller promise — it is a model that cannot be
+ * selected.
+ */
+const MINIMUM_CONTEXT_WINDOW = 96_000
+const MAXIMUM_CONTEXT_WINDOW = 256_000
 
 export function contextWindowOf(entry) {
   const characters = Number(entry?.context) || 0
