@@ -379,6 +379,38 @@ async function* runTurn({ authorization, options, modelCode, thinking, modelInfo
   }
 }
 
+/**
+ * The context window to advertise for one model.
+ *
+ * Two facts make this a conversion rather than a copy.
+ *
+ * The gateway's `maxInputLength` is a **character** ceiling on the current turn
+ * only; history goes in the unchecked `prompt` slot, so the conversation this
+ * plugin can actually serve is bounded by what the model can hold in tokens, not
+ * by that number. But a model that reports no window at all cannot be selected
+ * at all, so a floor is required.
+ *
+ * `CHARS_PER_TOKEN` is 1.5: Chinese runs near one character per token and Latin
+ * near four, so a value between them never over-promises. Under-promising costs
+ * an earlier compaction; over-promising costs a rejected request, so the
+ * conservative direction is the correct one.
+ *
+ * The floor exists because a small model's ceiling (九天 reports 9000) would
+ * otherwise advertise a window so small that DSH would compact on the first
+ * message, which is both useless and wrong: that 9000 only limits the current
+ * turn, and the plugin already keeps the turn well inside it.
+ */
+const CHARS_PER_TOKEN = 1.5
+const MINIMUM_CONTEXT_WINDOW = 32_000
+const MAXIMUM_CONTEXT_WINDOW = 200_000
+
+export function contextWindowOf(entry) {
+  const characters = Number(entry?.context) || 0
+  if (!characters) return MINIMUM_CONTEXT_WINDOW
+  const tokens = Math.floor(characters / CHARS_PER_TOKEN)
+  return Math.min(MAXIMUM_CONTEXT_WINDOW, Math.max(MINIMUM_CONTEXT_WINDOW, tokens))
+}
+
 /** The provider route id this adapter owns. */
 export const PROVIDER_ID = 'mcloud'
 
@@ -421,21 +453,31 @@ export class MCloudAdapter extends LlmAdapter {
         provider,
         id: model.code,
         name: model.name || model.code,
-        // A per-model character ceiling is not a token window, so it is not
-        // advertised as one: showing 40000 as a context window would make the
-        // agent loop compact far too eagerly.
         inputModalities: ['text'],
       }))
   }
 
   /**
-   * Describe one model, including its reasoning levels.
+   * Describe one model, including the context it can actually take and its
+   * reasoning levels.
    *
-   * `reasoning.efforts` is what puts the effort control in the composer, so it
-   * is published here rather than left to the model picker to invent. The
-   * gateway has no effort parameter at all — thinking is a single account-level
-   * boolean — so every level maps to the same two states, and the level the user
-   * picks only decides whether thinking is on.
+   * `context` is not optional. DSH measures a conversation against a model's
+   * context capacity before switching to it, and a route that reports none makes
+   * every switch fail with `MODEL_SWITCH_COMPACTION_FAILED` — the model refuses
+   * to be selected at all. So the ceiling has to be published, and published
+   * honestly.
+   *
+   * The gateway's own number is `maxInputLength`, measured in **characters of
+   * the current turn**, not tokens of the whole conversation. Two conversions
+   * make it a usable window:
+   *
+   * - The plugin sends history in `prompt`, which is not length-checked, so the
+   *   window it can serve is much larger than the checked slot. Memory spent on
+   *   history is what keeps a long conversation coherent.
+   * - A character is not a token. Chinese text runs about one token per
+   *   character, Latin about one per four, so a conservative 1.5 characters per
+   *   token is used: it never over-promises, which is the only direction that
+   *   matters here.
    */
   async resolveModel(provider, model) {
     let entry
@@ -453,6 +495,7 @@ export class MCloudAdapter extends LlmAdapter {
       id: model,
       name: entry?.name || model,
       inputModalities: ['text'],
+      context: { contextWindow: contextWindowOf(entry) },
       ...supportsThinking ? { reasoning: REASONING_LEVELS } : {},
     }
   }
