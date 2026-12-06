@@ -223,14 +223,23 @@ window.__ModuleLoader__.load({
       return h('style', { 'data-mcloud-lingxi': '' }, STYLES)
     }
 
-    /** A small cloud glyph for the settings navigation. */
-    function NavIcon() {
+    /**
+     * A small cloud glyph for the settings navigation.
+     *
+     * The owner supplies the square edge and the selected state, so the glyph
+     * matches whichever row size the shell is using rather than assuming one.
+     *
+     * @param props the navigation row's presentation.
+     */
+    function NavIcon(props) {
+      const size = typeof props?.size === 'number' && props.size > 0 ? props.size : 16
       return h('svg', {
         viewBox: '0 0 64 64',
-        width: 16,
-        height: 16,
+        width: size,
+        height: size,
         'aria-hidden': true,
         focusable: false,
+        style: { display: 'block', opacity: props?.active === false ? 0.75 : 1 },
       },
       h('path', {
         d: 'M20 42a9 9 0 0 1-1-17.9 12.4 12.4 0 0 1 23.3 3.2A7.8 7.8 0 0 1 41.5 42z',
