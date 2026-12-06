@@ -177,65 +177,88 @@ export function apply(ctx, config) {
   // window was open still shows what happened.
   let signInState = { ...SIGN_IN_IDLE }
   let signInRunning = false
+  // One controller per attempt. It exists so an unload can close a window that
+  // is still waiting for a human: without it, disabling or reloading the plugin
+  // leaves a browser running with no owner and never removes its temp profile.
+  let signInAbort
 
   ctx.inject(['connection'], (connected) => {
     const registry = connected.connection?.fetch
     if (typeof registry?.register !== 'function') return
-    connected.effect(() => registry.register({
-      path: SIGN_IN_ROUTE,
-      methods: ['GET', 'POST'],
-      requestBody: 'buffered',
-      fetch: async (request) => {
-        const reply = (status, body) => new Response(JSON.stringify(body), {
-          status,
-          headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
-        })
 
-        if (request.method === 'GET') return reply(200, signInState)
+    connected.effect(() => {
+      const unregister = registry.register({
+        path: SIGN_IN_ROUTE,
+        methods: ['GET', 'POST'],
+        requestBody: 'buffered',
+        fetch: async (request) => {
+          const reply = (status, body) => new Response(JSON.stringify(body), {
+            status,
+            headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+          })
 
-        if (signInRunning) {
-          return reply(409, { ...signInState, error: '登录窗口已经开着了，先完成或关掉它' })
-        }
-        if (!config.allowBrowserLogin) {
-          return reply(403, { phase: 'idle', account: '', reason: '这个配置关掉了浏览器登录' })
-        }
-        const available = browserLoginAvailable()
-        if (!available.ok) {
-          return reply(503, { phase: 'idle', account: '', reason: available.reason })
-        }
+          if (request.method === 'GET') return reply(200, signInState)
 
-        signInRunning = true
-        signInState = { phase: 'waiting', account: '', reason: '' }
-        // Deliberately not awaited: the window stays open until the user signs
-        // in, and the page polls instead of blocking on one request.
-        void startBrowserLogin({
-          timeoutMs: 300_000,
-          intervalMs: 1500,
-          verify: async (base64) => {
-            await ensureUserId({ authorization: `Basic ${base64}` })
-            return { ok: true }
-          },
-        }).then(async (result) => {
-          if (!result.ok) {
-            signInState = { phase: 'failed', account: '', reason: result.reason }
-            return
+          if (signInRunning) {
+            return reply(409, { ...signInState, error: '登录窗口已经开着了，先完成或关掉它' })
           }
-          await writeCredential(ctx, config, { base64: result.base64 })
-          signInState = {
-            phase: 'done',
-            account: maskPhone(result.account) || '',
-            reason: '',
-            method: result.method,
+          if (!config.allowBrowserLogin) {
+            return reply(403, { phase: 'idle', account: '', reason: '这个配置关掉了浏览器登录' })
           }
-        }).catch((error) => {
-          signInState = { phase: 'failed', account: '', reason: String(error?.message ?? error) }
-        }).finally(() => {
-          signInRunning = false
-        })
+          const available = browserLoginAvailable()
+          if (!available.ok) {
+            return reply(503, { phase: 'idle', account: '', reason: available.reason })
+          }
 
-        return reply(202, signInState)
-      },
-    }))
+          signInRunning = true
+          signInState = { phase: 'waiting', account: '', reason: '' }
+          const controller = new AbortController()
+          signInAbort = controller
+          // Deliberately not awaited: the window stays open until the user signs
+          // in, and the page polls instead of blocking on one request.
+          void startBrowserLogin({
+            timeoutMs: 300_000,
+            intervalMs: 1500,
+            signal: controller.signal,
+            verify: async (base64) => {
+              await ensureUserId({ authorization: `Basic ${base64}`, signal: controller.signal })
+              return { ok: true }
+            },
+          }).then(async (result) => {
+            if (!result.ok) {
+              signInState = { phase: 'failed', account: '', reason: result.reason }
+              return
+            }
+            // Stored before `done` is published: a page that reacts by re-reading
+            // the credential must not see the pre-sign-in state.
+            await writeCredential(ctx, config, { base64: result.base64 })
+            signInState = {
+              phase: 'done',
+              account: maskPhone(result.account) || '',
+              reason: '',
+              method: result.method,
+            }
+          }).catch((error) => {
+            signInState = { phase: 'failed', account: '', reason: String(error?.message ?? error) }
+          }).finally(() => {
+            signInRunning = false
+            if (signInAbort === controller) signInAbort = undefined
+          })
+
+          return reply(202, signInState)
+        },
+      })
+
+      return () => {
+        // Closing the window is part of unloading, not an afterthought: the
+        // attempt is owned by this fiber and must not outlive it.
+        signInAbort?.abort('plugin-unloaded')
+        signInAbort = undefined
+        signInRunning = false
+        signInState = { ...SIGN_IN_IDLE }
+        return unregister()
+      }
+    })
   })
 
   ctx.inject(['commands'], (commandable) => {

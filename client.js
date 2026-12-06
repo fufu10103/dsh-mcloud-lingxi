@@ -178,6 +178,22 @@ window.__ModuleLoader__.load({
       }, [describe, remote, t])
 
       /**
+       * Set while this card is mounted.
+       *
+       * The sign-in poll below can outlive the card: the user switches settings
+       * sections, or reloads, while a window is still open. Without this guard
+       * every tick would call a state setter on an unmounted component, which
+       * React reports as a warning and which leaks the loop until it counts out.
+       */
+      const mounted = React.useRef(true)
+      React.useEffect(() => {
+        mounted.current = true
+        return () => {
+          mounted.current = false
+        }
+      }, [])
+
+      /**
        * Open the browser sign-in window.
        *
        * The Host answers the start request immediately, because the window
@@ -192,31 +208,40 @@ window.__ModuleLoader__.load({
           const started = await fetch(SIGN_IN_ROUTE, { method: 'POST', credentials: 'include' })
           if (!started.ok) {
             const body = await started.json().catch(() => ({}))
-            setMessage({ kind: 'error', text: fill(t('browserFailed'), { reason: body.reason || body.error || `HTTP ${started.status}` }) })
+            if (mounted.current) {
+              setMessage({ kind: 'error', text: fill(t('browserFailed'), { reason: body.reason || body.error || `HTTP ${started.status}` }) })
+            }
             return
           }
-          setMessage({ kind: 'info', text: t('browserWaiting') })
+          if (mounted.current) setMessage({ kind: 'info', text: t('browserWaiting') })
           // Poll until the Host stops reporting a running attempt.
           for (let attempt = 0; attempt < 200; attempt++) {
             await new Promise((resolve) => setTimeout(resolve, 2000))
+            if (!mounted.current) return
             const polled = await fetch(SIGN_IN_ROUTE, { credentials: 'include' })
             if (!polled.ok) continue
             const state = await polled.json().catch(() => ({}))
             if (state.phase === 'done') {
-              setMessage({ kind: 'ok', text: fill(t('browserDone'), { account: state.account || '' }) })
+              if (mounted.current) {
+                setMessage({ kind: 'ok', text: fill(t('browserDone'), { account: state.account || '' }) })
+              }
               await describe()
               return
             }
             if (state.phase === 'failed') {
-              setMessage({ kind: 'error', text: fill(t('browserFailed'), { reason: state.reason || '' }) })
+              if (mounted.current) {
+                setMessage({ kind: 'error', text: fill(t('browserFailed'), { reason: state.reason || '' }) })
+              }
               return
             }
           }
-          setMessage({ kind: 'error', text: t('browserTimeout') })
+          if (mounted.current) setMessage({ kind: 'error', text: t('browserTimeout') })
         } catch (error) {
-          setMessage({ kind: 'error', text: fill(t('browserFailed'), { reason: String(error?.message ?? error) }) })
+          if (mounted.current) {
+            setMessage({ kind: 'error', text: fill(t('browserFailed'), { reason: String(error?.message ?? error) }) })
+          }
         } finally {
-          setBusy(false)
+          if (mounted.current) setBusy(false)
         }
       }, [describe, t])
 

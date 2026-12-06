@@ -22,6 +22,7 @@ const REACT_STUB = {
   useState: (initial) => [initial, () => {}],
   useEffect: () => {},
   useCallback: (fn) => fn,
+  useRef: (initial) => ({ current: initial }),
 }
 
 /** Evaluate the client factory against a stub loader and return its module. */
