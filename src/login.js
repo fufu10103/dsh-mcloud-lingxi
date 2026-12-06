@@ -31,7 +31,7 @@
  * - It never runs on its own. Nothing here is reachable except through the
  *   `/mcloud-login` command, which the user types.
  * - It can be switched off. `MCLOUD_DISABLE_CDP` disables the whole path, and
- *   the token-paste route in Settings → Models needs no browser at all.
+ *   the token-paste route in Settings → 移动云盘 needs no browser at all.
  * - Everything it touches is discarded. The browser gets a fresh temporary
  *   profile, and that directory is deleted when the window closes.
  *

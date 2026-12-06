@@ -72,7 +72,7 @@ async function readCredentialOf(ctx, config) {
   const raw = resolved?.value
   if (!raw) {
     throw Object.assign(new Error(
-      `还没有登录移动云盘：在 Settings → Models →「${PROVIDER_NAME}」里粘贴 Basic 令牌，`
+      `还没有登录移动云盘：在设置页「移动云盘」里粘贴 Basic 令牌，`
       + `或运行 /mcloud-login 用浏览器登录（令牌存放在 ${reference}）`,
     ), { code: 'MISSING_CREDENTIAL' })
   }
@@ -157,11 +157,11 @@ export function apply(ctx, config) {
       description: '移动云盘灵犀：打开浏览器登录窗口，扫码或短信登录',
       handler: async (invocation) => {
         if (!config.allowBrowserLogin) {
-          return { kind: 'error', text: '这个配置关掉了浏览器登录；改用 Settings → Models 里粘贴 Basic 令牌' }
+          return { kind: 'error', text: '这个配置关掉了浏览器登录；改用 Settings → 移动云盘里粘贴 Basic 令牌' }
         }
         const available = browserLoginAvailable()
         if (!available.ok) {
-          return { kind: 'error', text: `${available.reason}。可以在 Settings → Models 里粘贴一条 Basic 令牌。` }
+          return { kind: 'error', text: `${available.reason}。可以在 Settings → 移动云盘里粘贴一条 Basic 令牌。` }
         }
         try {
           const result = await startBrowserLogin({

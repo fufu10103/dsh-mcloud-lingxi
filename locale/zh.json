@@ -1,32 +1,31 @@
 {
   "meta": {
     "title": "移动云盘灵犀",
-    "description": "把中国移动云盘「灵犀」接进 DeepSeek Harness：浏览器扫码登录或粘贴 Basic 令牌，然后直接在模型选择器里用灵犀的 Qwen、DeepSeek、GLM、豆包与九天模型。支持流式输出、深度思考、联网搜索、工具调用，以及截图与文档提问。",
+    "description": "把中国移动云盘「灵犀」接进 DeepSeek Harness：手机号登录或粘贴 Basic 令牌，然后直接在模型选择器里用灵犀的 Qwen、DeepSeek、GLM、豆包与九天模型。支持流式输出、五档思考、联网搜索、工具调用，以及截图与文档提问。",
     "detail": "docs/DETAIL.md"
   },
   "provider": {
     "name": "移动云盘灵犀"
   },
-  "card": {
-    "title": "移动云盘账号",
-    "signedOut": "还没有登录移动云盘。",
-    "signedIn": "已登录：{account}",
-    "balance": "本月剩余 Token：{balance}（共 {granted}）",
-    "models": "可用模型：{count} 个",
-    "expires": "令牌有效期至 {date}",
-    "login": "登录",
-    "relogin": "重新登录",
-    "signOut": "退出登录",
-    "busy": "登录窗口已打开，扫码或收短信完成登录…",
-    "failed": "登录没完成：{reason}",
-    "noBrowser": "本机没有找到 Chrome 或 Edge，无法开登录窗口；可以在设置里粘贴一条 Basic 令牌。",
-    "methodPrompt": "选择登录方式",
-    "tokenPrompt": "粘贴 Basic 令牌",
-    "tokenPlaceholder": "Basic … 或 mobile:手机号:令牌",
-    "submit": "确认",
-    "cancel": "取消"
-  },
-  "command": {
-    "status": "查看登录状态与额度"
+  "settings.mcloudLingxi": {
+    "nav": "移动云盘",
+    "title": "移动云盘灵犀",
+    "intro": "登录一次，灵犀的模型就会出现在模型选择器里。",
+    "loading": "正在读取登录状态…",
+    "readFailed": "读不到登录状态：{reason}",
+    "signedIn": "已登录：{masked}",
+    "saved": "已保存的令牌",
+    "signedOut": "还没有登录。",
+    "tokenLabel": "Basic 令牌",
+    "tokenPlaceholder": "粘贴 Basic … 或它的 Base64 部分",
+    "tokenHelp": "从云盘登录响应里取 Basic 那一条。也可以只粘 Base64 部分，或 mobile:手机号:令牌。",
+    "save": "保存令牌",
+    "saving": "保存中…",
+    "clear": "退出登录",
+    "saved2": "令牌已保存，下一轮对话立刻生效。",
+    "cleared": "已清除令牌。",
+    "emptyToken": "先粘贴一条令牌。",
+    "saveFailed": "保存失败：{reason}",
+    "browserNote": "想用手机号验证码登录，在对话里运行 /mcloud-login；它会开一个浏览器窗口。"
   }
 }

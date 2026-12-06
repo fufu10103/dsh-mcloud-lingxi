@@ -1,0 +1,265 @@
+window.__ModuleLoader__.load({
+  id: 'dsh-mcloud-lingxi',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+
+    /** Locale namespace this section reads its copy from. */
+    const LOCALE_NAMESPACE = 'settings.mcloudLingxi'
+    /** Slot id, also the account section's stable key. */
+    const SECTION_ID = 'dsh-mcloud-lingxi'
+
+    /** The credential reference the Host half reads the token from. */
+    const CREDENTIAL_REF = 'MCLOUD_API_KEY'
+
+    /** Fill `{name}` placeholders in one localized string. */
+    function fill(template, values) {
+      if (!values) return template
+      return Object.entries(values).reduce(
+        (text, [key, value]) => text.replace(new RegExp(`\\{${key}\\}`, 'g'), String(value)),
+        template,
+      )
+    }
+
+    /**
+     * The account section: sign-in state, and the two ways to change it.
+     *
+     * Everything it shows comes from the credential seam, which is the same
+     * place the Host half reads. That keeps one source of truth: a token pasted
+     * here is the token the adapter uses on the next request, with no restart
+     * and no second copy.
+     *
+     * `remote` is read through a getter rather than captured once, because a
+     * reconnect replaces the remote object; a card holding the old one would
+     * write to a dead channel.
+     */
+    function AccountSection(props) {
+      const { t, remote } = props
+      const [state, setState] = React.useState({ status: 'loading' })
+      const [draft, setDraft] = React.useState('')
+      const [busy, setBusy] = React.useState(false)
+      const [message, setMessage] = React.useState(null)
+
+      const describe = React.useCallback(async () => {
+        try {
+          const credentials = remote.credentials
+          const described = await credentials.describe([CREDENTIAL_REF])
+          const info = described.ok ? described.value?.[CREDENTIAL_REF] : undefined
+          setState({
+            status: 'ready',
+            configured: info?.configured === true,
+            masked: info?.masked ?? '',
+            writable: info?.writable === true,
+          })
+        } catch (error) {
+          setState({ status: 'failed', reason: String(error?.message ?? error) })
+        }
+      }, [remote])
+
+      React.useEffect(() => {
+        void describe()
+      }, [describe])
+
+      const save = React.useCallback(async () => {
+        const value = draft.trim()
+        if (!value) {
+          setMessage({ kind: 'error', text: t('emptyToken') })
+          return
+        }
+        setBusy(true)
+        setMessage(null)
+        try {
+          const credentials = remote.credentials
+          const written = await credentials.set(CREDENTIAL_REF, value)
+          if (!written.ok) {
+            setMessage({ kind: 'error', text: fill(t('saveFailed'), { reason: written.error?.message ?? '' }) })
+            return
+          }
+          setDraft('')
+          setMessage({ kind: 'ok', text: t('saved2') })
+          await describe()
+        } finally {
+          setBusy(false)
+        }
+      }, [draft, describe, remote, t])
+
+      const clear = React.useCallback(async () => {
+        setBusy(true)
+        setMessage(null)
+        try {
+          const credentials = remote.credentials
+          const removed = await credentials.unset(CREDENTIAL_REF)
+          if (!removed.ok) {
+            setMessage({ kind: 'error', text: fill(t('saveFailed'), { reason: removed.error?.message ?? '' }) })
+            return
+          }
+          setMessage({ kind: 'ok', text: t('cleared') })
+          await describe()
+        } finally {
+          setBusy(false)
+        }
+      }, [describe, remote, t])
+
+      const heading = h('h2', { className: 'mcloud-title' }, t('title'))
+      const intro = h('p', { className: 'mcloud-intro' }, t('intro'))
+
+      if (state.status === 'loading') {
+        return h('div', { className: 'mcloud-section' }, heading, intro,
+          h('p', { className: 'mcloud-hint' }, t('loading')))
+      }
+      if (state.status === 'failed') {
+        return h('div', { className: 'mcloud-section' }, heading, intro,
+          h('p', { className: 'mcloud-error' }, fill(t('readFailed'), { reason: state.reason })))
+      }
+
+      const statusLine = state.configured
+        ? h('p', { className: 'mcloud-status' }, fill(t('signedIn'), { masked: state.masked || t('saved') }))
+        : h('p', { className: 'mcloud-status mcloud-status-out' }, t('signedOut'))
+
+      const input = h('input', {
+        className: 'mcloud-input',
+        type: 'password',
+        value: draft,
+        placeholder: t('tokenPlaceholder'),
+        spellCheck: false,
+        autoComplete: 'new-password',
+        disabled: busy || !state.writable,
+        onChange: (event) => setDraft(event.target.value),
+        onKeyDown: (event) => {
+          if (event.key === 'Enter') void save()
+        },
+      })
+
+      const saveButton = h('button', {
+        type: 'button',
+        className: 'mcloud-button mcloud-button-primary',
+        disabled: busy || !state.writable || draft.trim().length === 0,
+        onClick: () => void save(),
+      }, busy ? t('saving') : t('save'))
+
+      const clearButton = state.configured
+        ? h('button', {
+          type: 'button',
+          className: 'mcloud-button',
+          disabled: busy || !state.writable,
+          onClick: () => void clear(),
+        }, t('clear'))
+        : null
+
+      const feedback = message
+        ? h('p', {
+          className: message.kind === 'error' ? 'mcloud-error' : 'mcloud-ok',
+          role: 'status',
+          'aria-live': 'polite',
+        }, message.text)
+        : null
+
+      const help = h('p', { className: 'mcloud-hint' }, t('tokenHelp'))
+
+      return h('div', { className: 'mcloud-section' },
+        heading,
+        intro,
+        statusLine,
+        h('label', { className: 'mcloud-label', htmlFor: 'mcloud-token' }, t('tokenLabel')),
+        input,
+        help,
+        h('div', { className: 'mcloud-actions' }, saveButton, clearButton),
+        feedback,
+        h('p', { className: 'mcloud-hint' }, t('browserNote')))
+    }
+
+    /**
+     * The section's injector reads the live remote on every render.
+     *
+     * A registration-time capture would go stale across a reconnect: the
+     * connection plugin replaces the remote object, and a card holding the old
+     * one would write to a channel nobody is listening on.
+     */
+    function createInjector(ctx, t) {
+      return () => ({
+        t,
+        get remote() {
+          return ctx.remote
+        },
+      })
+    }
+
+    /** Styles, scoped to this section and built from host theme tokens. */
+    const STYLES = `
+.mcloud-section{display:flex;flex-direction:column;gap:10px;padding:4px 0 12px}
+.mcloud-title{margin:0;font-size:16px;font-weight:500;line-height:24px;color:var(--dsw-alias-label-primary)}
+.mcloud-intro{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
+.mcloud-status{margin:4px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-success-primary)}
+.mcloud-status-out{color:var(--dsw-alias-label-tertiary)}
+.mcloud-label{font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary);margin-top:4px}
+.mcloud-input{box-sizing:border-box;width:100%;height:32px;padding:0 10px;border-radius:8px;
+  border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);
+  color:var(--dsw-alias-label-primary);font:inherit;outline:none}
+.mcloud-input:focus{border-color:var(--dsw-alias-brand-primary)}
+.mcloud-input::placeholder{color:var(--dsw-alias-label-dimmed)}
+.mcloud-input:disabled{opacity:.5;cursor:not-allowed}
+.mcloud-hint{margin:0;font-size:11px;line-height:17px;color:var(--dsw-alias-label-tertiary)}
+.mcloud-actions{display:flex;gap:8px;margin-top:4px}
+.mcloud-button{box-sizing:border-box;height:32px;padding:0 12px;border-radius:16px;font:inherit;
+  cursor:pointer;border:1px solid var(--dsw-alias-border-l2);background:transparent;
+  color:var(--dsw-alias-label-primary)}
+.mcloud-button:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.mcloud-button:disabled{opacity:.4;cursor:not-allowed}
+.mcloud-button-primary{background:var(--dsw-alias-button-primary-fill);
+  color:var(--dsw-alias-label-primary-foreground);border-color:transparent}
+.mcloud-button-primary:hover:not(:disabled){background:var(--dsw-alias-button-primary-hover)}
+.mcloud-error{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}
+.mcloud-ok{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-success-primary)}
+`
+
+    /**
+     * Styles rendered as an element rather than inserted into the document.
+     *
+     * The React tree owns the rule block, so unmounting the section removes it
+     * with everything else. A document-level insert would need its own cleanup
+     * and could outlive the component.
+     */
+    function SectionStyles() {
+      return h('style', { 'data-mcloud-lingxi': '' }, STYLES)
+    }
+
+    /** A small cloud glyph for the settings navigation. */
+    function NavIcon() {
+      return h('svg', {
+        viewBox: '0 0 64 64',
+        width: 16,
+        height: 16,
+        'aria-hidden': true,
+        focusable: false,
+      },
+      h('path', {
+        d: 'M20 42a9 9 0 0 1-1-17.9 12.4 12.4 0 0 1 23.3 3.2A7.8 7.8 0 0 1 41.5 42z',
+        fill: 'currentColor',
+        fillOpacity: 0.92,
+      }))
+    }
+
+    return {
+      inject: ['slots', 'locale', 'remote', 'remote.credentials'],
+      apply(ctx) {
+        const boundT = ctx.locale.bind(LOCALE_NAMESPACE)
+        const t = (key, values) => fill(boundT(key), values)
+        const injectSection = createInjector(ctx, t)
+
+        ctx.slots.inject('settings.section', () => ctx.slots.register({
+          name: 'settings.section',
+          id: SECTION_ID,
+          order: 40,
+          label: () => boundT('nav'),
+          locale: LOCALE_NAMESPACE,
+          inject: injectSection,
+        }, (props) => h(React.Fragment, null, h(SectionStyles), h(AccountSection, props))))
+
+        ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+          name: 'settings.section.icon',
+          id: SECTION_ID,
+        }, NavIcon))
+      },
+    }
+  },
+})
