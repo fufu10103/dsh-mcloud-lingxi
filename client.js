@@ -13,6 +13,15 @@ window.__ModuleLoader__.load({
     const CREDENTIAL_REF = 'MCLOUD_API_KEY'
 
     /**
+     * The route the Host half registers for browser sign-in.
+     *
+     * A bundle's Client half cannot call its Host half directly, but the Host can
+     * register an exact route on Connection's authenticated `/api` channel. This
+     * is that address: a same-origin `fetch` carrying the page cookie reaches it.
+     */
+    const SIGN_IN_ROUTE = '/api/mcloud-lingxi/login'
+
+    /**
      * This section's copy, one dictionary per language.
      *
      * Registered at run time rather than shipped as a `locale/*.json` resource.
@@ -41,7 +50,14 @@ window.__ModuleLoader__.load({
         cleared: '已清除令牌。',
         emptyToken: '先粘贴一条令牌。',
         saveFailed: '保存失败：{reason}',
-        browserNote: '想用手机号验证码登录，在对话里运行 /mcloud-login；它会开一个浏览器窗口。',
+        browserSignIn: '用浏览器登录',
+        browserOpening: '正在打开登录窗口…',
+        browserWaiting: '登录窗口已打开：扫码，或用手机号收短信。登录成功后这里会自动更新。',
+        browserDone: '登录成功：{account}',
+        browserFailed: '登录没完成：{reason}',
+        browserTimeout: '等太久了，登录窗口可能已经关掉。再试一次。',
+        browserDivider: '或者粘贴一条令牌',
+        browserNote: '登录窗口开在这台机器上。需要 Chrome 或 Edge。',
       },
       en: {
         nav: 'Mobile Cloud',
@@ -62,7 +78,14 @@ window.__ModuleLoader__.load({
         cleared: 'Token cleared.',
         emptyToken: 'Paste a token first.',
         saveFailed: 'Save failed: {reason}',
-        browserNote: 'To sign in with a phone number and SMS code, run /mcloud-login in the conversation; it opens a browser window.',
+        browserSignIn: 'Sign in with a browser',
+        browserOpening: 'Opening the sign-in window…',
+        browserWaiting: 'The window is open: scan the code, or enter your phone number for an SMS code. This card updates when you finish.',
+        browserDone: 'Signed in: {account}',
+        browserFailed: 'Sign-in did not finish: {reason}',
+        browserTimeout: 'Timed out. The window was probably closed. Try again.',
+        browserDivider: 'Or paste a token',
+        browserNote: 'The window opens on this machine. It needs Chrome or Edge.',
       },
     }
 
@@ -154,6 +177,49 @@ window.__ModuleLoader__.load({
         }
       }, [describe, remote, t])
 
+      /**
+       * Open the browser sign-in window.
+       *
+       * The Host answers the start request immediately, because the window
+       * stays open until a human scans a code or types an SMS code. This then
+       * polls for the outcome, so the card turns into "signed in" on its own
+       * when the window closes.
+       */
+      const signInWithBrowser = React.useCallback(async () => {
+        setBusy(true)
+        setMessage({ kind: 'info', text: t('browserOpening') })
+        try {
+          const started = await fetch(SIGN_IN_ROUTE, { method: 'POST', credentials: 'include' })
+          if (!started.ok) {
+            const body = await started.json().catch(() => ({}))
+            setMessage({ kind: 'error', text: fill(t('browserFailed'), { reason: body.reason || body.error || `HTTP ${started.status}` }) })
+            return
+          }
+          setMessage({ kind: 'info', text: t('browserWaiting') })
+          // Poll until the Host stops reporting a running attempt.
+          for (let attempt = 0; attempt < 200; attempt++) {
+            await new Promise((resolve) => setTimeout(resolve, 2000))
+            const polled = await fetch(SIGN_IN_ROUTE, { credentials: 'include' })
+            if (!polled.ok) continue
+            const state = await polled.json().catch(() => ({}))
+            if (state.phase === 'done') {
+              setMessage({ kind: 'ok', text: fill(t('browserDone'), { account: state.account || '' }) })
+              await describe()
+              return
+            }
+            if (state.phase === 'failed') {
+              setMessage({ kind: 'error', text: fill(t('browserFailed'), { reason: state.reason || '' }) })
+              return
+            }
+          }
+          setMessage({ kind: 'error', text: t('browserTimeout') })
+        } catch (error) {
+          setMessage({ kind: 'error', text: fill(t('browserFailed'), { reason: String(error?.message ?? error) }) })
+        } finally {
+          setBusy(false)
+        }
+      }, [describe, t])
+
       const heading = h('h2', { className: 'mcloud-title' }, t('title'))
       const intro = h('p', { className: 'mcloud-intro' }, t('intro'))
 
@@ -184,9 +250,16 @@ window.__ModuleLoader__.load({
         },
       })
 
-      const saveButton = h('button', {
+      const browserButton = h('button', {
         type: 'button',
         className: 'mcloud-button mcloud-button-primary',
+        disabled: busy,
+        onClick: () => void signInWithBrowser(),
+      }, t('browserSignIn'))
+
+      const saveButton = h('button', {
+        type: 'button',
+        className: 'mcloud-button',
         disabled: busy || !state.writable || draft.trim().length === 0,
         onClick: () => void save(),
       }, busy ? t('saving') : t('save'))
@@ -202,23 +275,28 @@ window.__ModuleLoader__.load({
 
       const feedback = message
         ? h('p', {
-          className: message.kind === 'error' ? 'mcloud-error' : 'mcloud-ok',
+          className: message.kind === 'error'
+            ? 'mcloud-error'
+            : message.kind === 'ok' ? 'mcloud-ok' : 'mcloud-info',
           role: 'status',
           'aria-live': 'polite',
         }, message.text)
         : null
 
+      const divider = h('p', { className: 'mcloud-divider' }, t('browserDivider'))
       const help = h('p', { className: 'mcloud-hint' }, t('tokenHelp'))
 
       return h('div', { className: 'mcloud-section' },
         heading,
         intro,
         statusLine,
+        h('div', { className: 'mcloud-actions' }, browserButton),
+        feedback,
+        divider,
         h('label', { className: 'mcloud-label', htmlFor: 'mcloud-token' }, t('tokenLabel')),
         input,
         help,
         h('div', { className: 'mcloud-actions' }, saveButton, clearButton),
-        feedback,
         h('p', { className: 'mcloud-hint' }, t('browserNote')))
     }
 
@@ -263,6 +341,9 @@ window.__ModuleLoader__.load({
   color:var(--dsw-alias-label-primary-foreground);border-color:transparent}
 .mcloud-button-primary:hover:not(:disabled){background:var(--dsw-alias-button-primary-hover)}
 .mcloud-error{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}
+.mcloud-info{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
+.mcloud-divider{margin:8px 0 0;padding-top:10px;font-size:11px;
+  border-top:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-tertiary)}
 .mcloud-ok{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-success-primary)}
 `
 

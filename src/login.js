@@ -46,6 +46,22 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 /**
+ * Which sign-in method the window should prefer.
+ *
+ * The cloud disk offers both a QR code and a phone number. The page remembers
+ * the last method the user picked, so a fresh temporary profile lands on
+ * whichever the site defaults to, which is not always the one the user wants
+ * now. Naming a preference lets the caller say which tab to open instead of
+ * accepting the site's default.
+ */
+export const SIGN_IN_METHOD = Object.freeze({
+  /** Prefer the phone-number form: type a number, receive an SMS code. */
+  phone: 'phone',
+  /** Prefer the QR code: scan with the cloud disk app. */
+  qr: 'qr',
+})
+
+/**
  * The loopback host Chrome's DevTools endpoint binds to.
  *
  * Held as one constant so the address appears once: the browser always listens
@@ -102,41 +118,40 @@ const OPEN_SIGN_IN_SCRIPT = `(() => {
 })()`
 
 /**
- * Whether the phone-number form is on screen.
+ * Which sign-in form is actually on screen.
  *
- * Read back rather than assumed: the click above lands on a different route,
- * and the caller uses this to know when it may stop clicking and start waiting
- * for the user to type. Both inputs belong to the form — the phone field and
- * the code field — so either one proves the form is open.
+ * Read back by measured size, not by presence. The cloud disk keeps both forms
+ * in the DOM at once — the SMS fields and the QR block coexist, with the hidden
+ * one collapsed to zero — and it also keeps a 52×52 `.qr-show` icon that is a
+ * *switcher*, present in both states. A check that only asks "is this element
+ * here" therefore answers wrong in both directions, which is how a QR request
+ * once opened the phone form.
+ *
+ * So the SMS form is the pair of real inputs, and the QR form is the code
+ * container with a real box: the switcher icon is deliberately excluded.
  */
 const SIGN_IN_FORM_READY_SCRIPT = `(() => {
-  const inputs = Array.from(document.querySelectorAll('input')).filter((node) => node.offsetParent !== null)
-  const phone = inputs.some((node) => /手机号/.test(node.placeholder || ''))
-  const code = inputs.some((node) => /验证码/.test(node.placeholder || ''))
-  return phone || code ? 'ready' : ''
-})()`
-
-/**
- * Select the phone-number tab when a method switcher is present.
- *
- * Best effort: the form above already carries a phone field, so this only
- * helps when the page also offers a QR tab and defaulted to it.
- */
-const PICK_PHONE_TAB_SCRIPT = `(() => {
-  const wanted = ['手机号', '短信', '验证码登录', '手机登录']
-  const nodes = Array.from(document.querySelectorAll('a,button,div,span,li'))
-  for (const node of nodes) {
-    const label = (node.textContent || '').trim()
-    if (!label || label.length > 12) continue
-    if (!wanted.some((word) => label.includes(word))) continue
-    const style = window.getComputedStyle(node)
-    if (style.display === 'none' || style.visibility === 'hidden') continue
-    node.click()
-    return label
+  const sized = (node) => node.offsetParent !== null
+    && node.getBoundingClientRect().width > 40
+    && node.getBoundingClientRect().height > 40
+  const inputs = Array.from(document.querySelectorAll('input'))
+    .filter((node) => node.offsetParent !== null && node.getBoundingClientRect().width > 40)
+  if (inputs.some((node) => /手机号|验证码/.test(node.placeholder || ''))) return 'phone'
+  for (const node of document.querySelectorAll('.qrcodeContainer, .qrcode-wrap, .qrcode, [class*=qrcode]')) {
+    if (sized(node)) return 'qr'
+  }
+  for (const node of document.querySelectorAll('canvas')) {
+    if (sized(node)) return 'qr'
   }
   return ''
 })()`
 
+/**
+ * Browser executables to look for, by platform.
+ *
+ * Only CDP-capable families are listed: Firefox and Safari expose no Chrome
+ * DevTools Protocol endpoint, so the sign-in window cannot drive them.
+ */
 const WINDOWS_BROWSERS = [
   'chrome.exe',
   'msedge.exe',
@@ -452,7 +467,14 @@ export function credentialCandidatesFromProbe(raw) {
  * @param options verification callback and timeout.
  * @returns the credential, or a reason it was not obtained.
  */
-export async function startBrowserLogin({ verify, timeoutMs = 300_000, intervalMs = 1500, signal, onFormReady } = {}) {
+export async function startBrowserLogin({
+  verify,
+  timeoutMs = 300_000,
+  intervalMs = 1500,
+  signal,
+  onFormReady,
+  method = SIGN_IN_METHOD.phone,
+} = {}) {
   if (browserLoginDisabled()) {
     throw new Error('浏览器登录被环境变量 MCLOUD_DISABLE_CDP 关掉了；删掉它再试')
   }
@@ -527,6 +549,9 @@ export async function startBrowserLogin({ verify, timeoutMs = 300_000, intervalM
   // after the form is open would navigate back out of it.
   let formReady = false
   let formReported = false
+  // Which form the page actually opened, which may differ from the request
+  // when the site offers only one method.
+  let openedMethod = ''
   try {
     for (;;) {
       if (signal?.aborted) return { ok: false, reason: '登录被取消了' }
@@ -545,21 +570,23 @@ export async function startBrowserLogin({ verify, timeoutMs = 300_000, intervalM
               returnByValue: true,
             }).catch(() => undefined)
             if (opened?.result?.value) {
-              await sleep(1200)
-              await client.call('Runtime.evaluate', {
-                expression: PICK_PHONE_TAB_SCRIPT,
-                returnByValue: true,
-              }).catch(() => {})
+              // Only the notice is dismissed. Which tab the panel shows is left
+              // to the site: it defaults to 短信登录, offers 手机登录 and
+              // 账号登录 beside it, and keeps the QR code one icon away. The
+              // user picks what suits them; the plugin waits for the token.
+              await sleep(1500)
             }
             const ready = await client.call('Runtime.evaluate', {
               expression: SIGN_IN_FORM_READY_SCRIPT,
               returnByValue: true,
             }).catch(() => undefined)
-            if (ready?.result?.value === 'ready') {
+            const kind = ready?.result?.value
+            if (kind === 'phone' || kind === 'qr') {
               formReady = true
+              openedMethod = kind
               if (!formReported) {
                 formReported = true
-                onFormReady?.()
+                onFormReady?.({ method: kind })
               }
             }
           }
@@ -601,6 +628,9 @@ export async function startBrowserLogin({ verify, timeoutMs = 300_000, intervalM
             base64: candidate.base64,
             account: candidate.phone,
             userId: verdict.userId,
+            // Which form the window actually showed, so the caller can report
+            // what the user did rather than what was requested.
+            method: openedMethod || method,
           }
         }
       }

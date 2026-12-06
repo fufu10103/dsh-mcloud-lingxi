@@ -21,7 +21,7 @@ import { MCloudAdapter, PROVIDER_ID } from './src/adapter.js'
 import { accountLabel, isExpired, maskPhone, normalizeCredential } from './src/credential.js'
 import { formatTokens } from './src/format.js'
 import { accountModels, ensureUserId } from './src/account.js'
-import { browserLoginAvailable, startBrowserLogin } from './src/login.js'
+import { browserLoginAvailable, SIGN_IN_METHOD, startBrowserLogin } from './src/login.js'
 import { readTokenBenefit } from './src/wire.js'
 
 const PROVIDER_NAME = '移动云盘灵犀'
@@ -46,6 +46,25 @@ export const Config = z.object({
     apiKeyEnv: z.string().default(''),
   }).default({ apiKeyEnv: '' }),
 })
+
+/**
+ * The one route the settings page calls to start a browser sign-in.
+ *
+ * A bundle's Client half cannot call its Host half directly — the package RPC
+ * channel is reserved for dynamically defined packages. What a bundle *can* do
+ * is register an exact Fetch route on Connection's shared `/api` channel, which
+ * is already behind the host/origin fence and browser authentication; the
+ * settings page then reaches it with an ordinary same-origin `fetch` carrying
+ * its cookie. That is the whole bridge, and it needs no code generation.
+ *
+ * `GET` reports, `POST` starts. Reporting is separate from starting because a
+ * sign-in waits for a human to scan a code: the start must return immediately,
+ * or the browser would hold one request open for minutes.
+ */
+const SIGN_IN_ROUTE = '/api/mcloud-lingxi/login'
+
+/** Everything the page needs to render the sign-in state. */
+const SIGN_IN_IDLE = Object.freeze({ phase: 'idle', account: '', reason: '' })
 
 export const inject = ['llm']
 export const name = 'mcloud-lingxi'
@@ -151,10 +170,79 @@ export function apply(ctx, config) {
     defaultBaseURL: 'https://ai.yun.139.com',
   }]))
 
+  // The settings page's one action: open a browser sign-in window.
+  //
+  // `POST` starts an attempt and answers at once, because a sign-in waits for a
+  // human. `GET` reports the last attempt, so a page that was reloaded while a
+  // window was open still shows what happened.
+  let signInState = { ...SIGN_IN_IDLE }
+  let signInRunning = false
+
+  ctx.inject(['connection'], (connected) => {
+    const registry = connected.connection?.fetch
+    if (typeof registry?.register !== 'function') return
+    connected.effect(() => registry.register({
+      path: SIGN_IN_ROUTE,
+      methods: ['GET', 'POST'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        const reply = (status, body) => new Response(JSON.stringify(body), {
+          status,
+          headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+        })
+
+        if (request.method === 'GET') return reply(200, signInState)
+
+        if (signInRunning) {
+          return reply(409, { ...signInState, error: '登录窗口已经开着了，先完成或关掉它' })
+        }
+        if (!config.allowBrowserLogin) {
+          return reply(403, { phase: 'idle', account: '', reason: '这个配置关掉了浏览器登录' })
+        }
+        const available = browserLoginAvailable()
+        if (!available.ok) {
+          return reply(503, { phase: 'idle', account: '', reason: available.reason })
+        }
+
+        signInRunning = true
+        signInState = { phase: 'waiting', account: '', reason: '' }
+        // Deliberately not awaited: the window stays open until the user signs
+        // in, and the page polls instead of blocking on one request.
+        void startBrowserLogin({
+          timeoutMs: 300_000,
+          intervalMs: 1500,
+          verify: async (base64) => {
+            await ensureUserId({ authorization: `Basic ${base64}` })
+            return { ok: true }
+          },
+        }).then(async (result) => {
+          if (!result.ok) {
+            signInState = { phase: 'failed', account: '', reason: result.reason }
+            return
+          }
+          await writeCredential(ctx, config, { base64: result.base64 })
+          signInState = {
+            phase: 'done',
+            account: maskPhone(result.account) || '',
+            reason: '',
+            method: result.method,
+          }
+        }).catch((error) => {
+          signInState = { phase: 'failed', account: '', reason: String(error?.message ?? error) }
+        }).finally(() => {
+          signInRunning = false
+        })
+
+        return reply(202, signInState)
+      },
+    }))
+  })
+
   ctx.inject(['commands'], (commandable) => {
     commandable.commands.register({
       name: 'mcloud-login',
-      description: '移动云盘灵犀：打开浏览器登录窗口，扫码或短信登录',
+      description: '移动云盘灵犀：打开浏览器登录窗口。直接运行出手机号表单，加 qr 出二维码',
+      input: { hint: 'qr 或 phone（可省略）' },
       handler: async (invocation) => {
         if (!config.allowBrowserLogin) {
           return { kind: 'error', text: '这个配置关掉了浏览器登录；改用 Settings → 移动云盘里粘贴 Basic 令牌' }
@@ -163,14 +251,19 @@ export function apply(ctx, config) {
         if (!available.ok) {
           return { kind: 'error', text: `${available.reason}。可以在 Settings → 移动云盘里粘贴一条 Basic 令牌。` }
         }
+        // The argument chooses which tab to open; no argument keeps the
+        // phone form, because typing a number is what most people do.
+        const requested = String(invocation?.rawInput ?? '').trim().toLowerCase()
+        const method = /^(qr|扫码|二维码)$/.test(requested) ? SIGN_IN_METHOD.qr : SIGN_IN_METHOD.phone
         try {
           const result = await startBrowserLogin({
             timeoutMs: 300_000,
             intervalMs: 1500,
-            // Reported as the form appears, so the user is told to type rather
-            // than left guessing whether the window is ready.
-            onFormReady: () => {
-              commandable.logger?.info?.('mcloud-lingxi: 登录窗口已打开手机号登录表单')
+            method,
+            // Reported as the form appears, so the user is told what to do
+            // rather than left guessing whether the window is ready.
+            onFormReady: ({ method: shown }) => {
+              commandable.logger?.info?.(`mcloud-lingxi: 登录窗口已打开（${shown}）`)
             },
             verify: async (base64) => {
               await ensureUserId({ authorization: `Basic ${base64}`, signal: invocation.signal })
@@ -180,9 +273,10 @@ export function apply(ctx, config) {
           })
           if (!result.ok) return { kind: 'error', text: result.reason }
           await writeCredential(ctx, config, { base64: result.base64 })
+          const how = result.method === SIGN_IN_METHOD.qr ? '扫码' : '短信验证码'
           return {
             kind: 'success',
-            text: `登录成功：${maskPhone(result.account) || '云盘账号'}。现在可以在模型选择器里选灵犀的模型了。`,
+            text: `登录成功（${how}）：${maskPhone(result.account) || '云盘账号'}。现在可以在模型选择器里选灵犀的模型了。`,
           }
         } catch (error) {
           return { kind: 'error', text: String(error?.message ?? error) }
