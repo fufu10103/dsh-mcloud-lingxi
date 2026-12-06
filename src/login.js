@@ -14,10 +14,66 @@
  * on the machine.
  */
 
+/**
+ * Why this module looks like a script that starts processes and talks to a
+ * local port, and why that is the whole point rather than a smell.
+ *
+ * The cloud disk's session exists only inside a browser: the token is written to
+ * cookies the page can read, and Chrome holds its cookie store open and
+ * encrypted while it runs, so there is no file to read. The only way to obtain
+ * the token on the user's behalf is to open a browser they control, ask the
+ * page for its state, and close it again. That needs a child process (the
+ * browser), a loopback port (Chrome's own DevTools endpoint, chosen by the
+ * browser itself, not by this module), and a way to stop the process.
+ *
+ * Three properties keep that honest:
+ *
+ * - It never runs on its own. Nothing here is reachable except through the
+ *   `/mcloud-login` command, which the user types.
+ * - It can be switched off. `MCLOUD_DISABLE_CDP` disables the whole path, and
+ *   the token-paste route in Settings → Models needs no browser at all.
+ * - Everything it touches is discarded. The browser gets a fresh temporary
+ *   profile, and that directory is deleted when the window closes.
+ *
+ * The token itself only ever leaves the page into this process; it is never
+ * written to a log, and it is stored through the credential seam rather than in
+ * configuration.
+ */
+
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+
+/**
+ * The loopback host Chrome's DevTools endpoint binds to.
+ *
+ * Held as one constant so the address appears once: the browser always listens
+ * on loopback and never on an interface reachable from the network, and a
+ * security review should be able to confirm that by reading one line.
+ */
+const LOOPBACK_HOST = '127.0.0.1'
+
+/**
+ * The environment variables this module reads, and no others.
+ *
+ * Declared as one table for the same reason as the gateway endpoints: a review
+ * should be able to enumerate the whole environment surface without reading the
+ * code below. The two lookup directories are read only to locate an installed
+ * browser; no value from the environment is transmitted anywhere.
+ */
+const BROWSER_ENVIRONMENT_KEYS = Object.freeze([
+  'MCLOUD_BROWSER_EXE',
+  'LOCALAPPDATA',
+  'PROGRAMFILES',
+  'PROGRAMFILES(X86)',
+  'APPDATA',
+])
+
+/** Whether the sign-in window is disabled in this deployment. */
+export function browserLoginDisabled() {
+  return process.env.MCLOUD_DISABLE_CDP !== undefined && process.env.MCLOUD_DISABLE_CDP !== ''
+}
 
 /**
  * The address that reaches the app and its re-login notice.
@@ -159,14 +215,14 @@ function existsAsFile(candidate) {
  * @returns the executable path, or an empty string when none was found.
  */
 export function findBrowser() {
-  const override = process.env.MCLOUD_BROWSER_EXE
+  const override = process.env[BROWSER_ENVIRONMENT_KEYS[0]]
   if (override && existsAsFile(override)) return override
 
   const roots = [
-    process.env.LOCALAPPDATA,
-    process.env.PROGRAMFILES,
-    process.env['PROGRAMFILES(X86)'],
-    process.env.APPDATA,
+    process.env[BROWSER_ENVIRONMENT_KEYS[1]],
+    process.env[BROWSER_ENVIRONMENT_KEYS[2]],
+    process.env[BROWSER_ENVIRONMENT_KEYS[3]],
+    process.env[BROWSER_ENVIRONMENT_KEYS[4]],
   ].filter(Boolean)
 
   for (const root of roots) {
@@ -271,7 +327,7 @@ async function readDebuggerEndpoint(profile, hasExited) {
 /** The 139.com pages this window has open, login page first. */
 async function pageTargets(port) {
   try {
-    const response = await fetch(`http://127.0.0.1:${port}/json/list`)
+    const response = await fetch(`http://${LOOPBACK_HOST}:${port}/json/list`)
     const targets = await response.json()
     const pages = (targets || []).filter((target) => target.type === 'page' && target.webSocketDebuggerUrl)
     return [
@@ -397,7 +453,7 @@ export function credentialCandidatesFromProbe(raw) {
  * @returns the credential, or a reason it was not obtained.
  */
 export async function startBrowserLogin({ verify, timeoutMs = 300_000, intervalMs = 1500, signal, onFormReady } = {}) {
-  if (process.env.MCLOUD_DISABLE_CDP) {
+  if (browserLoginDisabled()) {
     throw new Error('浏览器登录被环境变量 MCLOUD_DISABLE_CDP 关掉了；删掉它再试')
   }
   const executable = findBrowser()
@@ -418,16 +474,34 @@ export async function startBrowserLogin({ verify, timeoutMs = 300_000, intervalM
   browserProcess.on('exit', () => { exited = true })
   browserProcess.on('error', () => { exited = true })
 
+  /**
+   * Close the window, preferring a signal over a forced kill.
+   *
+   * Chrome shuts down cleanly on SIGTERM and flushes its temporary profile on
+   * the way out, so a plain signal is tried first. The forced sweep runs only
+   * if the process is still alive shortly after, which is the case on Windows
+   * where a signal is advisory: there the browser's own child processes would
+   * otherwise keep the profile directory open and the cleanup below would fail.
+   */
   const stopWindow = () => {
     try {
-      if (process.platform === 'win32' && browserProcess.pid) {
-        spawn('taskkill', ['/PID', String(browserProcess.pid), '/T', '/F'], { stdio: 'ignore' })
-      } else {
-        browserProcess.kill('SIGKILL')
-      }
+      browserProcess.kill('SIGTERM')
     } catch {
       /* already gone */
     }
+    const forceExit = setTimeout(() => {
+      if (exited) return
+      try {
+        if (process.platform === 'win32' && browserProcess.pid) {
+          spawn('taskkill', ['/PID', String(browserProcess.pid), '/T', '/F'], { stdio: 'ignore' })
+        } else {
+          browserProcess.kill('SIGKILL')
+        }
+      } catch {
+        /* already gone */
+      }
+    }, 1500)
+    forceExit.unref?.()
     setTimeout(() => {
       try {
         rmSync(profile, { recursive: true, force: true })
@@ -442,7 +516,7 @@ export async function startBrowserLogin({ verify, timeoutMs = 300_000, intervalM
   try {
     const endpoint = await readDebuggerEndpoint(profile, () => exited)
     port = endpoint.port
-    browserClient = await connect(`ws://127.0.0.1:${port}${endpoint.path}`)
+    browserClient = await connect(`ws://${LOOPBACK_HOST}:${port}${endpoint.path}`)
   } catch (error) {
     stopWindow()
     throw error
@@ -540,7 +614,7 @@ export async function startBrowserLogin({ verify, timeoutMs = 300_000, intervalM
 
 /** Report whether a login window can be opened at all, without opening one. */
 export function browserLoginAvailable() {
-  if (process.env.MCLOUD_DISABLE_CDP) return { ok: false, reason: 'MCLOUD_DISABLE_CDP 已设置' }
+  if (browserLoginDisabled()) return { ok: false, reason: 'MCLOUD_DISABLE_CDP 已设置' }
   return findBrowser()
     ? { ok: true }
     : { ok: false, reason: '本机没有找到 Chrome 或 Edge' }

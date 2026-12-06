@@ -17,6 +17,7 @@
     "cordis.patch.yml",
     "icon.svg",
     "README.md",
+    "SECURITY.md",
     "LICENSE"
   ],
   "keywords": [

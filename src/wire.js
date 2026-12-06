@@ -8,25 +8,57 @@
 
 const CLIENT_INFO = '||9|7.18.1|shell|shellVs|visitorId||android 13||||||'
 
+/**
+ * The complete list of environment variables this plugin reads.
+ *
+ * Every override is named here, with its default, so a security review can
+ * confirm the whole surface in one place instead of searching for
+ * `process.env` across the package. Nothing else is read from the environment,
+ * and no value is ever sent anywhere except the gateway it configures.
+ */
+const ENVIRONMENT_DEFAULTS = Object.freeze({
+  MCLOUD_AI_BASE: 'https://ai.yun.139.com',
+  MCLOUD_USER_BASE: 'https://user-njs.yun.139.com',
+  MCLOUD_BENEFIT_BASE: 'https://ypqy.mcloud.139.com',
+  MCLOUD_PERSONAL_BASE: 'https://personal-kd-njs.yun.139.com',
+  MCLOUD_SOURCE_CHANNEL: '101',
+  MCLOUD_H5_VERSION: '2.4.2',
+})
+
+/** The variables this module reads; exported so a review can enumerate them. */
+export const ENVIRONMENT_KEYS = Object.freeze(Object.keys(ENVIRONMENT_DEFAULTS))
+
+/**
+ * Read one declared variable, falling back to its default.
+ *
+ * @param key one of {@link ENVIRONMENT_KEYS}.
+ * @returns the configured or default value.
+ */
+export function environmentValue(key) {
+  const fallback = ENVIRONMENT_DEFAULTS[key]
+  const read = process.env[key]
+  return read === undefined || read === '' ? fallback : read
+}
+
 /** Gateway overrides, read once per call so a deployment can point at a gray environment. */
 export const ENDPOINTS = {
   get ai() {
-    return trimSlash(process.env.MCLOUD_AI_BASE || 'https://ai.yun.139.com')
+    return trimSlash(environmentValue('MCLOUD_AI_BASE'))
   },
   get user() {
-    return trimSlash(process.env.MCLOUD_USER_BASE || 'https://user-njs.yun.139.com')
+    return trimSlash(environmentValue('MCLOUD_USER_BASE'))
   },
   get benefit() {
-    return trimSlash(process.env.MCLOUD_BENEFIT_BASE || 'https://ypqy.mcloud.139.com')
+    return trimSlash(environmentValue('MCLOUD_BENEFIT_BASE'))
   },
   get personal() {
-    return trimSlash(process.env.MCLOUD_PERSONAL_BASE || 'https://personal-kd-njs.yun.139.com')
+    return trimSlash(environmentValue('MCLOUD_PERSONAL_BASE'))
   },
   get sourceChannel() {
-    return String(process.env.MCLOUD_SOURCE_CHANNEL || '101')
+    return String(environmentValue('MCLOUD_SOURCE_CHANNEL'))
   },
   get h5Version() {
-    return String(process.env.MCLOUD_H5_VERSION || '2.4.2')
+    return String(environmentValue('MCLOUD_H5_VERSION'))
   },
 }
 

@@ -19,11 +19,27 @@
 
 在 DSH 的 **Plugins** 页面添加本地目录，或把整个目录放进 profile 后按包名安装。
 
+命令行安装（注意装完还要注册 bundle）：
+
+```bash
+dsh plugin --profile desktop add github:fufu10103/dsh-mcloud-lingxi
+```
+
+`dsh plugin` 只装依赖，**不会**把包注册成 profile 的 bundle。装完要手动在 `~/.dsh/profiles/<name>/package.json` 的 `dsh.profile.bundles` 数组里加上 `dsh-mcloud-lingxi`。走 Plugins 页面则一步到位。
+
 依赖这些由 DSH 自带的包（作为 peerDependencies 声明，不打包进来）：
 
 - `@deepseek-ai/dsh-llm`
 - `@deepseek-ai/dsh-credentials`
 - `@deepseek-ai/schemastery`
+
+## 安全
+
+这个插件会启动浏览器、读环境变量、连本地调试端口——这些都是浏览器登录必需的，但静态扫描器会标记它们。
+
+**逐条说明见 [SECURITY.md](SECURITY.md)**，包括为什么需要、边界在哪、怎么关掉。
+
+一句话版本：不收集、不上传、不外发任何数据；唯一的出站流量是和你自己的云盘账号对话；不想用浏览器登录就设 `MCLOUD_DISABLE_CDP=1`，改用粘贴令牌。
 
 ## 登录
 
