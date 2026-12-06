@@ -1,0 +1,181 @@
+/**
+ * Account state that the gateway keeps per token rather than per request.
+ *
+ * Two facts make this module necessary. The model is **account-level** state:
+ * the chat body carries no model field, so a turn for model B must first switch
+ * the account to B, and a success reply to that switch proves nothing — the
+ * only evidence is the model named on the next answer. And the model catalogue
+ * is read from the account, so a stale cache would offer models this account
+ * cannot actually switch to.
+ *
+ * Caches here are keyed by the token, never global: the same process may hold
+ * more than one cloud disk account.
+ */
+
+import { UpstreamError, fetchUserId, getAccountConfig, getAgentEntry, switchModel } from './wire.js'
+
+const CACHE_TTL_MS = 5 * 60 * 1000
+const CACHE_LIMIT = 200
+/** The account catalogue holds 28 models; only the whitelist of ~13 answers. */
+const FALLBACK_MODELS = [
+  { code: 'blian_qwen38_max', name: 'Qwen3.8-Max', thinking: true },
+  { code: 'huoshan_deepseek_v4_1_flash', name: 'DeepSeek-V4.1-Flash', thinking: true },
+  { code: 'huoshan_glm_5_3', name: 'GLM-5.3', thinking: true },
+  { code: 'blian_qwen38_flash', name: 'Qwen3.8-Flash', thinking: true },
+  { code: 'blian_deepseek_v4_pro', name: 'DeepSeek-V4-Pro', thinking: true },
+  { code: 'blian_deepseek_v4_flash', name: 'DeepSeek-V4-Flash', thinking: true },
+  { code: 'blian_qwen37_plus', name: 'Qwen3.7-Plus', thinking: true },
+  { code: 'blian_qwen36_plus', name: 'Qwen3.6-Plus', thinking: true },
+  { code: 'blian_qwen35_plus', name: 'Qwen3.5-Plus', thinking: true },
+  { code: 'vlm_huoshan_2_0_lite_thinking_vision', name: '豆包-2.0-Lite', thinking: true },
+  { code: 'vlm_huoshan_2_0_mini_thinking_vision', name: '豆包-2.0-Mini', thinking: true },
+  { code: 'moma_glm_5_2', name: 'GLM-5.2', thinking: true },
+  { code: 'jiutian', name: '九天大模型', thinking: true },
+]
+
+const userIdCache = new Map()
+const catalogCache = new Map()
+const activeModelCache = new Map()
+
+function remember(cache, key, value) {
+  if (!cache.has(key) && cache.size >= CACHE_LIMIT) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+  cache.set(key, { at: Date.now(), value })
+}
+
+function recall(cache, key) {
+  const record = cache.get(key)
+  if (!record) return undefined
+  if (Date.now() - record.at >= CACHE_TTL_MS) {
+    cache.delete(key)
+    return undefined
+  }
+  return record.value
+}
+
+/** Forget everything learned about one token, after it stops working. */
+export function forgetAccount(authorization) {
+  const key = String(authorization ?? '')
+  userIdCache.delete(key)
+  catalogCache.delete(key)
+  activeModelCache.delete(key)
+}
+
+/** The static catalogue this plugin ships, used when the account call fails. */
+export function fallbackModels() {
+  return FALLBACK_MODELS.map((model) => ({ ...model, context: 0 }))
+}
+
+/** Resolve and cache the account's `userDomainId`. */
+export async function ensureUserId({ authorization, signal, fetchImpl = fetch }) {
+  const key = String(authorization ?? '')
+  const cached = recall(userIdCache, key)
+  if (cached !== undefined) return cached
+  const userId = await fetchUserId({ authorization, signal, fetchImpl })
+  remember(userIdCache, key, userId)
+  return userId
+}
+
+/**
+ * Read the account's model list, joining the whitelist with its capabilities.
+ *
+ * @param options the credential and cancellation.
+ * @returns every model this account may switch to, chat models first.
+ */
+export async function accountModels({ authorization, signal, fetchImpl = fetch }) {
+  const key = String(authorization ?? '')
+  const cached = recall(catalogCache, key)
+  if (cached) return cached
+
+  const userId = await ensureUserId({ authorization, signal, fetchImpl })
+  const [agentEntry, accountConfig] = await Promise.all([
+    getAgentEntry({ authorization, userId, signal, fetchImpl }).catch(() => null),
+    getAccountConfig({ authorization, userId, signal, fetchImpl }),
+  ])
+
+  const rawList = Array.isArray(agentEntry?.modelList)
+    ? agentEntry.modelList
+    : Array.isArray(accountConfig?.modelList) ? accountConfig.modelList : []
+
+  const chatModels = rawList
+    .map((item) => ({
+      code: String(item.modelCode || item.modelType || item.code || '').trim(),
+      name: String(item.description || item.name || '').trim(),
+      kind: 'chat',
+      thinking: item.enableSetThinking !== false,
+      search: item.enableNetworkSearch !== false,
+      current: item.defaultMode === 1,
+      // `maxInputLength` is a character ceiling on `dialogue`, not a token count.
+      context: Number(item.maxInputLength) || 0,
+    }))
+    .filter((model) => model.code)
+
+  if (!chatModels.length) throw new UpstreamError('这个账号没有可用的对话模型', { status: 502 })
+
+  const imageModels = (Array.isArray(accountConfig?.imageModelInfoList) ? accountConfig.imageModelInfoList : [])
+    .map((item) => ({ code: String(item.modelCode ?? '').trim(), name: String(item.modelName || item.modelCode || '').trim(), kind: 'image' }))
+    .filter((model) => model.code)
+  const videoModels = (Array.isArray(accountConfig?.videoModelInfoList) ? accountConfig.videoModelInfoList : [])
+    .map((item) => ({ code: String(item.modelCode ?? '').trim(), name: String(item.modelName || item.modelCode || '').trim(), kind: 'video' }))
+    .filter((model) => model.code)
+
+  const models = [...chatModels, ...imageModels, ...videoModels]
+  const current = chatModels.find((model) => model.current)
+  if (current) remember(activeModelCache, key, current.code)
+  remember(catalogCache, key, models)
+  return models
+}
+
+/**
+ * Find the account's model code for one requested model id.
+ *
+ * @param options the credential and the model id DSH asked for.
+ * @returns the account's model code, or an empty string when it is not served.
+ */
+export async function resolveModelCode({ authorization, model, signal, fetchImpl = fetch }) {
+  if (!model) return ''
+  const models = await accountModels({ authorization, signal, fetchImpl })
+  const match = models.find((item) => item.kind === 'chat' && (item.code === model || item.name === model))
+  return match ? match.code : ''
+}
+
+/**
+ * Make one model the account's active model.
+ *
+ * The gateway answers `success` even when the switch did not take, so the reply
+ * is treated as an acknowledgement only; the caller confirms the real model on
+ * the next answer.
+ *
+ * @param options the credential and the target model code.
+ */
+export async function ensureActiveModel({ authorization, modelCode, thinking, signal, fetchImpl = fetch }) {
+  const key = String(authorization ?? '')
+  if (recall(activeModelCache, key) === modelCode) return false
+  const userId = await ensureUserId({ authorization, signal, fetchImpl })
+  await switchModel({ authorization, userId, modelType: modelCode, thinking, signal, fetchImpl })
+  remember(activeModelCache, key, modelCode)
+  catalogCache.delete(key)
+  return true
+}
+
+/**
+ * Serialise model switches per account.
+ *
+ * The model is account state, so two turns switching to different models would
+ * otherwise interleave and leave one of them answering as the other.
+ */
+const accountQueues = new Map()
+
+export function runAccountExclusive(authorization, task) {
+  const key = String(authorization ?? '')
+  const previous = accountQueues.get(key) ?? Promise.resolve()
+  const next = previous.then(task, task)
+  const settled = next.then(() => {}, () => {})
+  accountQueues.set(key, settled)
+  settled.then(() => {
+    if (accountQueues.get(key) === settled) accountQueues.delete(key)
+  })
+  return next
+}

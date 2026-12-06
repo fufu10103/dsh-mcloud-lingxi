@@ -1,0 +1,508 @@
+/**
+ * The DSH LLM adapter for 移动云盘「灵犀」.
+ *
+ * `ctx.llm` speaks one vocabulary — durable messages in, `StreamChunk`s out —
+ * and every provider translates only its own wire into that vocabulary. This
+ * module is that translation for the cloud disk: it assembles the two text
+ * slots the gateway wants, opens the SSE turn, turns increments into
+ * `text-delta`/`reasoning-delta` chunks, and reports a terminal `finish`.
+ *
+ * Three of the gateway's behaviours are visible in this file.
+ *
+ * The **model is account state**, so a turn that needs a different model runs
+ * through a per-account queue and is confirmed on the answer itself.
+ *
+ * The stream **can fail inside HTTP 200**, so every frame is inspected for
+ * `success:false` and the turn is reported as an error even though the socket
+ * looked healthy.
+ *
+ * A turn can **succeed with no content** — an empty stream with no error frame
+ * happens under load. That is retried twice before it is reported, because it
+ * is a transport hiccup rather than a model answer.
+ */
+
+import { LlmAdapter, LlmError, ToolCallId, attributionHeaders } from '@deepseek-ai/dsh-llm'
+
+import { accountModels, ensureActiveModel, ensureUserId, fallbackModels, resolveModelCode, runAccountExclusive } from './account.js'
+import { estimateTokens, OVER_LIMIT_CODE, parseFrame, readSse } from './protocol.js'
+import { buildDialogueText, buildHistoryText, buildPromptText } from './prompt.js'
+import { createMarkerSplitter, extractToolCalls, looksLikeBrokenMarkup, renderToolManual, TOOL_CALL_REMINDER } from './tools.js'
+import { collectAttachment } from './upload.js'
+import { postChat, UpstreamError } from './wire.js'
+
+/**
+ * The reasoning levels this route offers, and what each one really does.
+ *
+ * The gateway has no effort parameter: thinking on its wire is one
+ * account-level boolean, and the cloud disk app's own "level" is a client-side
+ * concept with nothing behind it. Offering four levels that all send the same
+ * byte would be a control that lies about what it does.
+ *
+ * So each level changes something real. `off` withholds the thinking request.
+ * The three thinking levels all enable it and add a different depth instruction
+ * to the prompt, which is the one lever that does reach the model: thinking
+ * length follows the instruction, and an instruction is honest about being an
+ * instruction. The levels are therefore ordered by how much deliberation they
+ * ask for, not by a wire value that does not exist.
+ */
+const REASONING_LEVELS = Object.freeze({
+  efforts: Object.freeze([
+    Object.freeze({ id: 'off', name: '关闭思考', description: '不发思考请求，回答最快' }),
+    Object.freeze({ id: 'low', name: '浅思考', description: '思考一次就答，适合简单问题' }),
+    Object.freeze({ id: 'medium', name: '思考', description: '默认，按模型能力正常推理' }),
+    Object.freeze({ id: 'high', name: '深思考', description: '多验证几步，适合容易出错的问题' }),
+    Object.freeze({ id: 'max', name: '最深思', description: '尽量穷举与复核，慢但稳' }),
+  ]),
+  defaultEffort: 'medium',
+})
+
+/**
+ * How much deliberation each level asks the model for.
+ *
+ * These are appended to the system text, never to `dialogue`: the current turn
+ * must stay the user's own words, or the gateway's intent router starts reading
+ * plugin instructions as a user request.
+ */
+const DEPTH_INSTRUCTIONS = Object.freeze({
+  low: '本轮请精简思考：判断清楚就直接作答，不要反复推演。',
+  medium: '',
+  high: '本轮请更谨慎地推理：先在内部核对关键前提和边界条件，再给出结论；必要时指出你的不确定之处。',
+  max: '本轮请尽量充分推理：列出可能的几种理解，逐一排除，复核计算与事实，再给出最稳妥的答案。',
+})
+
+/** The level a caller actually gets, defaulting when it named none. */
+export function depthInstructionOf(reasoningEffort) {
+  return DEPTH_INSTRUCTIONS[reasoningEffort] ?? ''
+}
+
+/** Retry spacing for an empty-but-healthy stream. */
+const EMPTY_RETRY_DELAYS_MS = [600, 1500]
+const MAX_EMPTY_RETRIES = 2
+/** Held tool-marker output is released in chunks this large, so the UI is not silent. */
+const HELD_OUTPUT_LIMIT = 64
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function failure(message, code, status) {
+  const error = new Error(message)
+  error.code = code
+  if (status !== undefined) error.status = status
+  return error
+}
+
+/** Map one upstream failure onto the stable codes consumers route on. */
+function normalizeUpstreamError(error) {
+  if (error instanceof UpstreamError) {
+    if (error.code === '01000002' || error.status === 406) {
+      return failure(
+        `登录态已失效（${error.code || '406'}）：重新登录移动云盘账号，或在设置里粘一条新的 Basic 令牌`,
+        'AUTH',
+        401,
+      )
+    }
+    if (error.code === '01000001') {
+      return failure('这个账号不能再切到这个模型（01000001），请换一个模型', 'MODEL_UNSUPPORTED', 400)
+    }
+    if (error.code === OVER_LIMIT_CODE) {
+      return failure('这一轮的内容超过了该模型的输入上限（10030301）', 'CONTEXT_WINDOW_EXCEEDED', 400)
+    }
+    return failure(error.message, 'UPSTREAM_ERROR', error.status >= 400 ? error.status : 502)
+  }
+  if (error?.name === 'AbortError') return failure('请求已取消', 'ABORTED')
+  return error instanceof Error ? error : failure(String(error), 'UNKNOWN')
+}
+
+/**
+ * One running turn's streamed output.
+ *
+ * `chunks` accumulates what has been produced since the consumer last drained
+ * it; the generator drains it after each network read so deltas reach the UI
+ * while the socket is still open. `text` and `reasoning` keep the full literal
+ * answer, which later becomes the block bodies and the token estimate.
+ */
+class TurnStream {
+  constructor() {
+    this.index = -1
+    this.textIndex = -1
+    this.reasoningIndex = -1
+    this.text = ''
+    this.reasoning = ''
+    this.model = ''
+    this.chunks = []
+  }
+
+  startBlock(blockType) {
+    this.index += 1
+    this.chunks.push({ type: 'block-start', index: this.index, blockType })
+    return this.index
+  }
+
+  pushText(delta) {
+    if (!delta) return
+    if (this.textIndex < 0) this.textIndex = this.startBlock('text')
+    this.text += delta
+    this.chunks.push({ type: 'text-delta', index: this.textIndex, text: delta })
+  }
+
+  pushReasoning(delta) {
+    if (!delta) return
+    if (this.reasoningIndex < 0) this.reasoningIndex = this.startBlock('reasoning')
+    this.reasoning += delta
+    this.chunks.push({ type: 'reasoning-delta', index: this.reasoningIndex, text: delta })
+  }
+
+  closeTextual() {
+    if (this.reasoningIndex >= 0) {
+      this.chunks.push({ type: 'block-end', index: this.reasoningIndex, block: { type: 'reasoning', text: this.reasoning } })
+      this.reasoningIndex = -1
+    }
+    if (this.textIndex >= 0) {
+      this.chunks.push({ type: 'block-end', index: this.textIndex, block: { type: 'text', text: this.text } })
+      this.textIndex = -1
+    }
+  }
+
+  /** Take everything produced so far, leaving the buffer empty. */
+  drain() {
+    return this.chunks.splice(0, this.chunks.length)
+  }
+}
+
+/**
+ * Run one turn against the gateway.
+ *
+ * Kept separate from the adapter class so the queue, the retry loop and the
+ * chunk translation can be read in one place.
+ */
+async function* runTurn({ authorization, options, modelCode, thinking, modelInfo, resolveAttachment }) {
+  const messages = options.messages ?? []
+  const tools = options.tools ?? []
+  const toolManual = renderToolManual(tools)
+  // The depth instruction is what makes the levels differ: the gateway has no
+  // effort field, so the only lever that reaches the model is the prompt.
+  const depthInstruction = depthInstructionOf(options.reasoningEffort)
+  const systemText = [String(options.system ?? '').trim(), depthInstruction].filter(Boolean).join('\n\n')
+  // The gateway length-checks `dialogue` against the model's own ceiling and
+  // charges latency for its size, so only the current turn goes there.
+  const dialogueBudget = modelInfo?.context ? Math.max(2000, Math.floor(modelInfo.context * 0.8)) : 20_000
+
+  let reminderText = ''
+  let reminderUsed = false
+  let emptyRetries = 0
+  let budget = dialogueBudget
+
+  for (let attempt = 0; ; attempt++) {
+    if (options.signal?.aborted) throw failure('请求已取消', 'ABORTED')
+
+    const historyText = buildHistoryText(messages)
+    const dialogueText = buildDialogueText(messages, { budget })
+    // A reminder is appended to the prompt slot, never to `dialogue`: the
+    // current turn must stay the model's own words, or the gateway's intent
+    // router starts reading the plugin's instructions as a user request.
+    const promptText = buildPromptText({ systemText, toolManual, historyText, reminderText })
+
+    const attachment = resolveAttachment
+      ? await resolveAttachment({ authorization, options, signal: options.signal })
+      : null
+
+    const userId = await ensureUserId({ authorization, signal: options.signal })
+    await runAccountExclusive(authorization, () =>
+      ensureActiveModel({ authorization, modelCode, thinking, signal: options.signal }))
+
+    const { response } = await postChat({
+      authorization,
+      userId,
+      dialogue: dialogueText,
+      prompt: promptText,
+      thinking,
+      // The app's own default is on, and a search citation costs nothing here.
+      webSearch: true,
+      attachment,
+      signal: options.signal,
+    })
+
+    const contentType = response.headers.get('content-type') ?? ''
+    if (!response.ok || contentType.includes('application/json')) {
+      let payload = null
+      const raw = await response.text().catch(() => '')
+      try {
+        payload = JSON.parse(raw)
+      } catch {
+        payload = null
+      }
+      throw normalizeUpstreamError(new UpstreamError(
+        payload?.message || payload?.msg || raw.slice(0, 200) || `HTTP ${response.status}`,
+        { status: response.status, code: String(payload?.code ?? ''), body: raw.slice(0, 2000) },
+      ))
+    }
+    if (!response.body) throw failure('上游没有返回流（body 为空）', 'TRANSPORT', 502)
+
+    const stream = new TurnStream()
+    const holdsToolOutput = tools.length > 0
+    const splitter = createMarkerSplitter({ enabled: holdsToolOutput })
+    let held = ''
+    let emitted = false
+    let ideaCard = false
+    let nonAnswerCommand = ''
+    let streamError = ''
+    let streamCode = ''
+
+    for await (const payload of readSse(response.body)) {
+      const frame = parseFrame(payload)
+      if (!frame || frame.skip) continue
+      if (frame.error && !streamError) {
+        streamError = frame.error
+        streamCode = frame.code || ''
+      }
+      if (frame.model) stream.model = frame.model
+      if (frame.ideaCard) ideaCard = true
+      if (frame.outputCommand && frame.outputCommand !== '000') nonAnswerCommand = frame.outputCommand
+      if (frame.reasoning && !streamError) stream.pushReasoning(frame.reasoning)
+      if (frame.text) {
+        const delta = splitter.push(splitter.text + frame.text)
+        if (delta) {
+          if (!holdsToolOutput) {
+            emitted = true
+            stream.pushText(delta)
+          } else {
+            // Marker holding is on, so release bounded slices rather than
+            // buffering a whole answer: the user sees progress even when a
+            // call is coming.
+            held += delta
+            while (held.length >= HELD_OUTPUT_LIMIT) {
+              stream.pushText(held.slice(0, HELD_OUTPUT_LIMIT))
+              held = held.slice(HELD_OUTPUT_LIMIT)
+              emitted = true
+            }
+          }
+        }
+      }
+      // Publish what this read produced while the socket stays open.
+      for (const chunk of stream.drain()) yield chunk
+    }
+
+    // A frame error can arrive after prose; it still fails the turn, because a
+    // half answer presented as a whole one is worse than an error.
+    if (streamError) {
+      if (streamCode === OVER_LIMIT_CODE && !emitted && attempt === 0 && budget > 4000) {
+        budget = Math.max(2000, Math.floor(budget / 2))
+        continue
+      }
+      throw normalizeUpstreamError(new UpstreamError(streamError, { code: streamCode, status: 502 }))
+    }
+
+    const tail = splitter.flush()
+    if (tail && holdsToolOutput) held += tail
+    const { calls, text, rejected } = extractToolCalls(splitter.text, tools)
+
+    if (rejected.length && !reminderUsed) {
+      reminderUsed = true
+      reminderText = `上一轮工具调用被拒绝：${rejected.join('；')}。请修正参数后只输出一次合法的 <tool_call> 标记。`
+      continue
+    }
+
+    // A tool-shaped answer that produced no call means the marker was mangled.
+    // One reminder fixes it in practice; more would loop.
+    const needsReminder = !reminderUsed
+      && holdsToolOutput
+      && calls.length === 0
+      && rejected.length === 0
+      && !emitted
+      && !ideaCard
+      && !nonAnswerCommand
+      && !stream.reasoning.trim()
+      && (!held.trim() || looksLikeBrokenMarkup(held) || !text.trim())
+    if (needsReminder) {
+      reminderUsed = true
+      continue
+    }
+
+    const empty = !emitted && !text.trim() && calls.length === 0 && !stream.reasoning.trim()
+    if (empty && emptyRetries < MAX_EMPTY_RETRIES) {
+      emptyRetries += 1
+      await sleep(EMPTY_RETRY_DELAYS_MS[emptyRetries - 1] ?? 1500)
+      continue
+    }
+
+    // Any prose still held back was ordinary text after all: release it and
+    // close the open text block.
+    if (held) {
+      stream.pushText(held)
+      held = ''
+    }
+    stream.closeTextual()
+    for (const chunk of stream.drain()) yield chunk
+
+    if (calls.length) {
+      for (const call of calls) {
+        const index = stream.index + 1
+        stream.index = index
+        yield { type: 'block-start', index, blockType: 'tool-call' }
+        const id = ToolCallId(call.id)
+        yield { type: 'tool-call-delta', index, id, name: call.name, argumentsDelta: call.arguments }
+        yield { type: 'block-end', index, block: { type: 'tool-call', id, name: call.name, arguments: call.arguments } }
+      }
+    }
+
+    const promptTokens = estimateTokens(promptText) + estimateTokens(dialogueText)
+    const completionTokens = estimateTokens(stream.text) + estimateTokens(stream.reasoning)
+    yield {
+      type: 'usage',
+      usage: { inputTokens: promptTokens, outputTokens: completionTokens, totalTokens: promptTokens + completionTokens },
+    }
+
+    if (!stream.text.trim() && !calls.length && !stream.reasoning.trim()) {
+      const reason = ideaCard
+        ? '上游返回的是功能推荐卡片，没有回答正文。换一种说法再问，或换一个模型。'
+        : nonAnswerCommand
+          ? `上游返回非回答指令（${nonAnswerCommand}），没有正文。`
+          : '模型返回了空回答（已经重试两次）。'
+      yield { type: 'finish', reason: { kind: 'error', failure: { message: reason, code: 'EMPTY_RESPONSE' } } }
+      return
+    }
+
+    yield { type: 'finish', reason: { kind: calls.length ? 'tool-calls' : 'stop' } }
+    return
+  }
+}
+
+/** The provider route id this adapter owns. */
+export const PROVIDER_ID = 'mcloud'
+
+/**
+ * The adapter. It owns one provider route and answers with the catalog this
+ * account reports, so the model picker offers only switchable models.
+ */
+export class MCloudAdapter extends LlmAdapter {
+  constructor({ displayName, readCredential, attachments }) {
+    super()
+    this.displayName = displayName
+    this.readCredential = readCredential
+    this.attachments = attachments
+  }
+
+  providerInfo(provider) {
+    return { id: provider, name: this.displayName }
+  }
+
+  /**
+   * Advertise the models this account can switch to.
+   *
+   * Never throws. A model picker that cannot list anything looks broken, and
+   * the reason it could not list is a login problem the settings page already
+   * shows; the static catalogue is the honest fallback, because those are the
+   * model ids the account whitelist is expected to serve.
+   */
+  async listModels(provider) {
+    let models = []
+    try {
+      const { authorization } = await this.readCredential()
+      models = await accountModels({ authorization })
+    } catch {
+      models = fallbackModels()
+    }
+    if (!models.length) models = fallbackModels()
+    return models
+      .filter((model) => model.kind !== 'image' && model.kind !== 'video')
+      .map((model) => ({
+        provider,
+        id: model.code,
+        name: model.name || model.code,
+        // A per-model character ceiling is not a token window, so it is not
+        // advertised as one: showing 40000 as a context window would make the
+        // agent loop compact far too eagerly.
+        inputModalities: ['text'],
+      }))
+  }
+
+  /**
+   * Describe one model, including its reasoning levels.
+   *
+   * `reasoning.efforts` is what puts the effort control in the composer, so it
+   * is published here rather than left to the model picker to invent. The
+   * gateway has no effort parameter at all — thinking is a single account-level
+   * boolean — so every level maps to the same two states, and the level the user
+   * picks only decides whether thinking is on.
+   */
+  async resolveModel(provider, model) {
+    let entry
+    try {
+      const { authorization } = await this.readCredential()
+      const models = await accountModels({ authorization })
+      entry = models.find((candidate) => candidate.code === model)
+        ?? fallbackModels().find((candidate) => candidate.code === model)
+    } catch {
+      entry = fallbackModels().find((candidate) => candidate.code === model)
+    }
+    const supportsThinking = entry?.thinking !== false
+    return {
+      provider,
+      id: model,
+      name: entry?.name || model,
+      inputModalities: ['text'],
+      ...supportsThinking ? { reasoning: REASONING_LEVELS } : {},
+    }
+  }
+
+  async *stream(options) {
+    const { authorization } = await this.readCredential()
+    const modelCode = await resolveModelCode({ authorization, model: options.model, signal: options.signal })
+      .catch(() => '')
+    if (!modelCode) {
+      throw new LlmError(
+        `「${options.model}」不在这个账号的可用模型里；可用模型：${(await accountModels({ authorization }).catch(() => []))
+          .filter((model) => model.kind === 'chat').map((model) => model.code).join('、') || '未知'}`,
+        'MODEL_UNSUPPORTED',
+      )
+    }
+    const models = await accountModels({ authorization }).catch(() => [])
+    const modelInfo = models.find((candidate) => candidate.code === modelCode) ?? {}
+    // Thinking is two facts ANDed together. The model must have the capability
+    // bit, and the user must not have chosen `off`. An absent choice keeps the
+    // old behaviour (thinking on) rather than silently turning it off, because
+    // a caller that never touches the control still expects what it got before.
+    const capable = modelInfo.thinking !== false
+    const thinking = capable && options.reasoningEffort !== 'off'
+
+    try {
+      yield* runTurn({
+        authorization,
+        options,
+        modelCode,
+        thinking,
+        modelInfo,
+        resolveAttachment: this.attachments
+          ? ({ authorization: auth, options: turnOptions, signal }) =>
+            collectAttachment({
+              authorization: auth,
+              content: currentTurnContent(turnOptions.messages),
+              signal,
+              readImage: (ref, readSignal) => this.attachments.readImageRequest(ref, imageTarget(ref), readSignal),
+            })
+          : undefined,
+      })
+    } catch (error) {
+      throw normalizeUpstreamError(error)
+    }
+  }
+}
+
+/** The image dimensions and byte target this route asks the attachment seam for. */
+function imageTarget(ref) {
+  return { width: ref.width, height: ref.height, maxBytes: ref.bytes }
+}
+
+/** The blocks of the current turn, which are the only ones carrying attachments. */
+function currentTurnContent(messages) {
+  const list = Array.isArray(messages) ? messages : []
+  const lastUserId = list.findLastIndex((message) => message?.role === 'user')
+  const slice = lastUserId < 0 ? list : list.slice(lastUserId)
+  const content = []
+  for (const message of slice) {
+    if (message?.role !== 'user') continue
+    for (const block of Array.isArray(message.content) ? message.content : []) content.push(block)
+  }
+  return content
+}

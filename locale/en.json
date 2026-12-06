@@ -1,0 +1,32 @@
+{
+  "meta": {
+    "title": "China Mobile Cloud Lingxi",
+    "description": "Brings China Mobile Cloud's Lingxi assistant into DeepSeek Harness. Sign in with a browser scan or paste a Basic token, then use Lingxi's Qwen, DeepSeek, GLM, Doubao and Jiutian models directly from the model picker. Streams output, supports thinking and web search, calls tools, and answers questions about screenshots and documents.",
+    "detail": "docs/DETAIL.md"
+  },
+  "provider": {
+    "name": "China Mobile Cloud Lingxi"
+  },
+  "card": {
+    "title": "China Mobile Cloud account",
+    "signedOut": "Not signed in to China Mobile Cloud yet.",
+    "signedIn": "Signed in: {account}",
+    "balance": "Tokens left this month: {balance} (of {granted})",
+    "models": "Available models: {count}",
+    "expires": "Token valid until {date}",
+    "login": "Sign in",
+    "relogin": "Sign in again",
+    "signOut": "Sign out",
+    "busy": "The sign-in window is open. Scan the code or enter the SMS code to finish.",
+    "failed": "Sign-in did not finish: {reason}",
+    "noBrowser": "No Chrome or Edge found on this machine, so the sign-in window cannot open. Paste a Basic token instead.",
+    "methodPrompt": "Choose how to sign in",
+    "tokenPrompt": "Paste the Basic token",
+    "tokenPlaceholder": "Basic … or mobile:phone:token",
+    "submit": "Confirm",
+    "cancel": "Cancel"
+  },
+  "command": {
+    "status": "Show sign-in state and remaining allowance"
+  }
+}

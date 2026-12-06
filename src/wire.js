@@ -1,0 +1,238 @@
+/**
+ * Upstream HTTP for the China Mobile Cloud "AI space" (灵犀) gateway.
+ *
+ * Every request carries the same three identifying headers the cloud disk app
+ * sends. The version header is not cosmetic: chat and upload routes answer
+ * `v1`, while the `config`/`agent` family refuses a `v1` request.
+ */
+
+const CLIENT_INFO = '||9|7.18.1|shell|shellVs|visitorId||android 13||||||'
+
+/** Gateway overrides, read once per call so a deployment can point at a gray environment. */
+export const ENDPOINTS = {
+  get ai() {
+    return trimSlash(process.env.MCLOUD_AI_BASE || 'https://ai.yun.139.com')
+  },
+  get user() {
+    return trimSlash(process.env.MCLOUD_USER_BASE || 'https://user-njs.yun.139.com')
+  },
+  get benefit() {
+    return trimSlash(process.env.MCLOUD_BENEFIT_BASE || 'https://ypqy.mcloud.139.com')
+  },
+  get personal() {
+    return trimSlash(process.env.MCLOUD_PERSONAL_BASE || 'https://personal-kd-njs.yun.139.com')
+  },
+  get sourceChannel() {
+    return String(process.env.MCLOUD_SOURCE_CHANNEL || '101')
+  },
+  get h5Version() {
+    return String(process.env.MCLOUD_H5_VERSION || '2.4.2')
+  },
+}
+
+function trimSlash(value) {
+  return String(value).replace(/\/+$/, '')
+}
+
+/** One upstream failure with the status and code a caller routes on. */
+export class UpstreamError extends Error {
+  constructor(message, { status = 502, code = '', body = '' } = {}) {
+    super(message)
+    this.name = 'UpstreamError'
+    this.status = status
+    this.code = code
+    this.body = body
+  }
+}
+
+function requestHeaders({ authorization, version, accept }) {
+  return {
+    'content-type': 'application/json',
+    authorization,
+    'x-yun-api-version': version,
+    'x-yun-app-channel': ENDPOINTS.sourceChannel,
+    'x-yun-client-info': CLIENT_INFO,
+    'x-yun-tid': globalThis.crypto.randomUUID(),
+    accept,
+  }
+}
+
+/** POST a JSON body and unwrap the `{ success, data }` envelope. */
+export async function postJson(url, { authorization, body, version = 'v2', signal, fetchImpl = fetch }) {
+  const response = await fetchImpl(url, {
+    method: 'POST',
+    headers: requestHeaders({ authorization, version, accept: 'application/json' }),
+    body: JSON.stringify(body ?? {}),
+    signal,
+  })
+  const text = await response.text()
+  let parsed = null
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    parsed = null
+  }
+  if (!response.ok || parsed === null || parsed.success === false) {
+    throw new UpstreamError(
+      parsed?.message || parsed?.msg || text.slice(0, 200) || `HTTP ${response.status}`,
+      { status: response.status, code: String(parsed?.code ?? ''), body: text.slice(0, 2000) },
+    )
+  }
+  return parsed
+}
+
+/** Resolve the account's `userDomainId`, which every other route is keyed by. */
+export async function fetchUserId({ authorization, signal, fetchImpl = fetch }) {
+  const payload = await postJson(`${ENDPOINTS.user}/user/getUser`, {
+    authorization,
+    body: {},
+    version: 'v1',
+    fetchImpl,
+    signal,
+  }).catch((error) => {
+    if (error?.status === 404 || error?.status === 405) {
+      return postJson(`${ENDPOINTS.user}/user/getUser`, { authorization, body: {}, version: 'v2', fetchImpl, signal })
+    }
+    throw error
+  })
+  const userId = String(payload?.data?.userDomainId || payload?.data?.userId || '')
+  if (!userId) {
+    throw new UpstreamError('换 userId 失败：响应里没有 userDomainId', {
+      body: JSON.stringify(payload).slice(0, 500),
+    })
+  }
+  return userId
+}
+
+/**
+ * Open one streamed chat turn.
+ *
+ * The endpoint has no model field: the model is account state, changed through
+ * {@link switchModel}. `dialogue` is the current turn and is the only part the
+ * server length-checks; `prompt` carries the system text, the tool manual and
+ * the earlier history, and is not checked.
+ */
+export async function postChat({
+  authorization,
+  userId,
+  dialogue,
+  prompt = '',
+  thinking = false,
+  webSearch = true,
+  sessionId = '',
+  attachment,
+  signal,
+  fetchImpl = fetch,
+}) {
+  const body = {
+    userId,
+    sessionId,
+    applicationType: 'chat',
+    applicationId: '',
+    sourceChannel: ENDPOINTS.sourceChannel,
+    dialogueInput: {
+      dialogue,
+      prompt,
+      inputTime: localIso(),
+      enableForceLlm: false,
+      enableForceNetworkSearch: !!webSearch,
+      enableModelThinking: !!thinking,
+      enableAllNetworkSearch: false,
+      enableKnowledgeAndNetworkSearch: false,
+      enableRegenerate: false,
+      versionInfo: { h5Version: ENDPOINTS.h5Version },
+      extInfo: '{}',
+      sortInfo: {},
+      toolSetting: { imageToolSetting: { enableLlmDescribe: true } },
+      ...(attachment ? { attachment } : {}),
+    },
+  }
+  const response = await fetchImpl(`${ENDPOINTS.ai}/api/outer/assistant/chat/v2/add`, {
+    method: 'POST',
+    headers: requestHeaders({ authorization, version: 'v1', accept: 'text/event-stream' }),
+    body: JSON.stringify(body),
+    signal,
+  })
+  return { response, body }
+}
+
+/** Read the account-level agent entry, which holds the model whitelist. */
+export async function getAgentEntry({ authorization, userId, signal, fetchImpl = fetch }) {
+  const payload = await postJson(`${ENDPOINTS.ai}/api/adapter/assistant/agent/list`, {
+    authorization,
+    body: { userId, sourceChannel: ENDPOINTS.sourceChannel },
+    version: 'v1',
+    fetchImpl,
+    signal,
+  })
+  const agents = Array.isArray(payload?.data?.agentList) ? payload.data.agentList : []
+  return agents.find((agent) => agent?.agentId === 'lingxi') || agents[0] || {}
+}
+
+/** Read the account-level assistant configuration, which holds image and video models. */
+export async function getAccountConfig({ authorization, userId, signal, fetchImpl = fetch }) {
+  const payload = await postJson(`${ENDPOINTS.ai}/api/adapter/assistant/agent/config/get`, {
+    authorization,
+    body: { userId, sourceChannel: ENDPOINTS.sourceChannel, agentId: 'lingxi' },
+    version: 'v1',
+    fetchImpl,
+    signal,
+  })
+  return payload.data || {}
+}
+
+/**
+ * Switch the account's active model.
+ *
+ * This is account state, not per-request: a success reply proves nothing, and
+ * the only evidence that the switch landed is `flowResult.modelType` on the
+ * next answer.
+ */
+export async function switchModel({ authorization, userId, modelType, thinking, webSearch, signal, fetchImpl = fetch }) {
+  const body = { userId, sourceChannel: ENDPOINTS.sourceChannel, agentId: 'lingxi', agentModelCode: modelType }
+  if (thinking !== undefined) body.modelThinkingStatus = !!thinking
+  if (webSearch !== undefined) body.networkSearchStatus = !!webSearch
+  return postJson(`${ENDPOINTS.ai}/api/adapter/assistant/agent/config/set`, {
+    authorization,
+    body,
+    version: 'v1',
+    fetchImpl,
+    signal,
+  })
+}
+
+/** Read the remaining token allowance for this account. */
+export async function readTokenBenefit({ authorization, userId, signal, fetchImpl = fetch }) {
+  const payload = await postJson(`${ENDPOINTS.benefit}/isbo2/openApi/queryAvailableBenefitV2`, {
+    authorization,
+    body: { account: { userDomainId: userId }, benefitNo: 'RHR135' },
+    version: 'v1',
+    fetchImpl,
+    signal,
+  })
+  const items = Array.isArray(payload?.data?.userAvailableBenefitList)
+    ? payload.data.userAvailableBenefitList
+    : Array.isArray(payload?.userAvailableBenefitList)
+      ? payload.userAvailableBenefitList
+      : []
+  const entry = items.find((item) => String(item?.benefitNo || item?.benefitCode || '') === 'RHR135') || items[0]
+  if (!entry) throw new UpstreamError('权益接口没返回 RHR135 这一项')
+  const granted = Number(entry.benefitValue) || 0
+  const used = Number(entry.benefitUsed) || 0
+  return { granted, used, balance: Math.max(0, granted - used) }
+}
+
+function pad(value, width = 2) {
+  return String(Math.abs(value)).padStart(width, '0')
+}
+
+/** Format an instant the way the app sends `inputTime`: local time with an offset. */
+export function localIso(date = new Date()) {
+  const offsetMinutes = -date.getTimezoneOffset()
+  const sign = offsetMinutes >= 0 ? '+' : '-'
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T`
+    + `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.`
+    + `${pad(date.getMilliseconds(), 3)}${sign}${pad(Math.trunc(offsetMinutes / 60))}:${pad(offsetMinutes % 60)}`
+  )
+}
