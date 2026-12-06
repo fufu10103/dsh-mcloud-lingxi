@@ -216,21 +216,32 @@ export async function getAccountConfig({ authorization, userId, signal, fetchImp
 /**
  * Switch the account's active model.
  *
- * This is account state, not per-request: a success reply proves nothing, and
- * the only evidence that the switch landed is `flowResult.modelType` on the
- * next answer.
+ * The model is account state, so this is the only way to reach a model other
+ * than the account default: the chat body has no model field at all.
+ *
+ * Which endpoint does this matters, and the obvious one is a trap. The newer
+ * `/api/adapter/assistant/agent/config/set` answers `success: true` and does
+ * nothing — a turn after it still comes back as the previous model. The older
+ * `/api/outer/assistant/chat/config`, with `modelType` in the body, is the one
+ * that actually takes effect. So this uses the older endpoint, and the caller
+ * still must not trust the reply: only `flowResult.modelType` on the next answer
+ * proves the switch landed.
  */
 export async function switchModel({ authorization, userId, modelType, thinking, webSearch, signal, fetchImpl = fetch }) {
-  const body = { userId, sourceChannel: ENDPOINTS.sourceChannel, agentId: 'lingxi', agentModelCode: modelType }
-  if (thinking !== undefined) body.modelThinkingStatus = !!thinking
-  if (webSearch !== undefined) body.networkSearchStatus = !!webSearch
-  return postJson(`${ENDPOINTS.ai}/api/adapter/assistant/agent/config/set`, {
+  const result = await postJson(`${ENDPOINTS.ai}/api/outer/assistant/chat/config`, {
     authorization,
-    body,
+    body: {
+      userId,
+      sourceChannel: ENDPOINTS.sourceChannel,
+      modelType,
+      ...thinking === undefined ? {} : { modelThinkingStatus: !!thinking },
+      ...webSearch === undefined ? {} : { networkSearchStatus: !!webSearch },
+    },
     version: 'v1',
     fetchImpl,
     signal,
   })
+  return result
 }
 
 /** Read the remaining token allowance for this account. */

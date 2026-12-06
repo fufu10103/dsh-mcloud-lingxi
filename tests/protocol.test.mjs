@@ -242,7 +242,7 @@ test('the adapter streams increments as text deltas and finishes', async () => {
         response.end(JSON.stringify({ success: true, data: { userDomainId: 'u1' } }))
         return
       }
-      if (url.includes('/agent/config/set')) {
+      if (url.includes('/chat/config') && !url.includes('/v2/add')) {
         response.writeHead(200, { 'content-type': 'application/json' })
         response.end(JSON.stringify({ success: true }))
         return

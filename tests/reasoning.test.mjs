@@ -39,7 +39,7 @@ async function withGateway(run) {
       if (url.includes('/user/getUser')) return json({ success: true, data: { userDomainId: 'u1' } })
       if (url.includes('/agent/config/get')) return json({ success: true, data: { modelList: MODELS, imageModelInfoList: [], videoModelInfoList: [] } })
       if (url.includes('/agent/list')) return json({ success: true, data: { agentList: [{ agentId: 'lingxi', modelList: MODELS }] } })
-      if (url.includes('/agent/config/set')) return json({ success: true })
+      if (url.includes('/chat/config') && !url.includes('/v2/add')) return json({ success: true })
       response.writeHead(200, { 'content-type': 'text/event-stream' })
       response.write(`data: ${JSON.stringify({ success: true, data: { flowResult: { outContent: '好' } } })}\n`)
       response.end()

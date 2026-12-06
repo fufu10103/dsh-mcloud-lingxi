@@ -144,11 +144,16 @@ export async function resolveModelCode({ authorization, model, signal, fetchImpl
 /**
  * Make one model the account's active model.
  *
- * The gateway answers `success` even when the switch did not take, so the reply
- * is treated as an acknowledgement only; the caller confirms the real model on
- * the next answer.
+ * The cache records what the account is **believed to hold**, which is why it is
+ * only written after the switch request succeeded. A failed switch must leave
+ * the cache untouched, or every later turn would skip the switch and quietly
+ * answer as the wrong model — the exact failure this guards.
  *
- * @param options the credential and the target model code.
+ * Even a successful switch is only a claim: the endpoint can answer 200 without
+ * taking effect. The turn therefore reports the model the answer actually came
+ * from, so a mismatch is visible rather than silent.
+ *
+ * @returns whether a switch request was made.
  */
 export async function ensureActiveModel({ authorization, modelCode, thinking, signal, fetchImpl = fetch }) {
   const key = String(authorization ?? '')
@@ -156,8 +161,22 @@ export async function ensureActiveModel({ authorization, modelCode, thinking, si
   const userId = await ensureUserId({ authorization, signal, fetchImpl })
   await switchModel({ authorization, userId, modelType: modelCode, thinking, signal, fetchImpl })
   remember(activeModelCache, key, modelCode)
-  catalogCache.delete(key)
   return true
+}
+
+/**
+ * Record the model an answer actually came from.
+ *
+ * This is the only trustworthy evidence: the switch reply is an acknowledgement,
+ * not proof. Writing the observed model keeps the cache aligned with reality, so
+ * a switch that silently failed is retried on the next turn instead of being
+ * remembered as done.
+ *
+ * @param options the credential and the `modelType` the stream reported.
+ */
+export function observeActiveModel({ authorization, modelCode }) {
+  if (!modelCode) return
+  remember(activeModelCache, String(authorization ?? ''), modelCode)
 }
 
 /**

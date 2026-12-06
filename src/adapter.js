@@ -23,7 +23,7 @@
 
 import { LlmAdapter, LlmError, ToolCallId, attributionHeaders } from '@deepseek-ai/dsh-llm'
 
-import { accountModels, ensureActiveModel, ensureUserId, fallbackModels, resolveModelCode, runAccountExclusive } from './account.js'
+import { accountModels, ensureActiveModel, ensureUserId, fallbackModels, observeActiveModel, resolveModelCode, runAccountExclusive } from './account.js'
 import { estimateTokens, OVER_LIMIT_CODE, parseFrame, readSse } from './protocol.js'
 import { buildDialogueText, buildHistoryText, buildPromptText } from './prompt.js'
 import { createMarkerSplitter, extractToolCalls, looksLikeBrokenMarkup, renderToolManual, TOOL_CALL_REMINDER } from './tools.js'
@@ -361,6 +361,17 @@ async function* runTurn({ authorization, options, modelCode, thinking, modelInfo
           : '模型返回了空回答（已经重试两次）。'
       yield { type: 'finish', reason: { kind: 'error', failure: { message: reason, code: 'EMPTY_RESPONSE' } } }
       return
+    }
+
+    // The answer names the model that actually ran. Recording it keeps the cache
+    // honest: a switch that answered 200 but did not take is corrected here, so
+    // the next turn tries again instead of assuming success.
+    //
+    // Only an answer that names a *known* model is trusted for this. An
+    // unfamiliar name would otherwise overwrite the cache with something the
+    // account does not serve, and every later turn would switch again.
+    if (stream.model && stream.model === modelCode) {
+      observeActiveModel({ authorization, modelCode: stream.model })
     }
 
     yield { type: 'finish', reason: { kind: calls.length ? 'tool-calls' : 'stop' } }
