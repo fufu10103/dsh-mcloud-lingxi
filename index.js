@@ -23,6 +23,12 @@ import { formatTokens } from './src/format.js'
 import { accountModels, ensureUserId } from './src/account.js'
 import { browserLoginAvailable, SIGN_IN_METHOD, startBrowserLogin } from './src/login.js'
 import { readTokenBenefit } from './src/wire.js'
+import { createCreditReader } from './src/credits.js'
+import { readPrefs, writePrefs } from './src/prefs.js'
+import { looksMultimodal } from './src/vision.js'
+
+/** 额度读取缓存（60s TTL + 单飞），进程内共享。 */
+const creditReader = createCreditReader({ ttlMs: 60_000 })
 
 const PROVIDER_NAME = '移动云盘灵犀'
 
@@ -45,6 +51,16 @@ export const Config = z.object({
     /** Credential reference holding the Basic token; empty uses `MCLOUD_API_KEY`. */
     apiKeyEnv: z.string().default(''),
   }).default({ apiKeyEnv: '' }),
+  /** 在输入框工具行显示剩余额度。 */
+  showCreditDock: z.boolean().default(true),
+  /** 显示模型与倍率。 */
+  showModelDetail: z.boolean().default(true),
+  /** 模型选择器里出现的模型 id 白名单；空数组表示全部。 */
+  enabledModels: z.array(z.string()).default([]),
+  /** 按模型覆盖倍率（modelCode → 数字，如 0.18）。 */
+  modelRatios: z.dict(z.number()).default({}),
+  /** 额外标记为多模态的模型 id（上游没给视觉字段时用来纠正）。 */
+  visionModels: z.array(z.string()).default([]),
 })
 
 /**
@@ -62,6 +78,13 @@ export const Config = z.object({
  * or the browser would hold one request open for minutes.
  */
 const SIGN_IN_ROUTE = '/api/mcloud-lingxi/login'
+
+/** 对话底部额度条 / 设置卡片读的状态。 */
+const STATUS_ROUTE = '/api/mcloud-lingxi/status'
+/** 底部那一行的显隐开关读写。 */
+const DOCK_ROUTE = '/api/mcloud-lingxi/dock'
+/** 模型选择器白名单读写。 */
+const ENABLED_MODELS_ROUTE = '/api/mcloud-lingxi/enabled-models'
 
 /** Everything the page needs to render the sign-in state. */
 const SIGN_IN_IDLE = Object.freeze({ phase: 'idle', account: '', reason: '' })
@@ -112,6 +135,145 @@ async function writeCredential(ctx, config, credential) {
   const credentials = ctx.get('credentials')
   if (credentials === undefined) throw new Error('这个环境没有凭据服务，令牌存不下来')
   await credentials.set(credentialReferenceOf(config), credential.base64)
+  // 令牌换了，额度缓存必须作废，否则会继续显示旧账号的额度直到 TTL 过期。
+  try {
+    creditReader.invalidate(credential.authorization || `Basic ${credential.base64}`)
+  } catch { /* 缓存里没有也无所谓 */ }
+}
+
+/** 有效显示开关：偏好文件优先，缺省回落 Config。 */
+function dockStateOf(config) {
+  const prefs = readPrefs()
+  const credits = typeof prefs.showCreditDock === 'boolean' ? prefs.showCreditDock : config?.showCreditDock !== false
+  const modelDetail = typeof prefs.showModelDetail === 'boolean' ? prefs.showModelDetail : config?.showModelDetail !== false
+  return { credits, modelDetail }
+}
+
+/** 有效的可选模型白名单：偏好优先，缺省回落 Config；空数组=全部。 */
+function effectiveEnabledModels(config) {
+  const prefs = readPrefs()
+  if (Array.isArray(prefs.enabledModels)) return prefs.enabledModels
+  return Array.isArray(config?.enabledModels) ? config.enabledModels : []
+}
+
+/** 有效倍率表：Config 打底，偏好覆盖。 */
+function effectiveRatios(config) {
+  const prefs = readPrefs()
+  const fromConfig = config?.modelRatios && typeof config.modelRatios === 'object' ? config.modelRatios : {}
+  const fromPrefs = prefs.modelRatios && typeof prefs.modelRatios === 'object' ? prefs.modelRatios : {}
+  return { ...fromConfig, ...fromPrefs }
+}
+
+/** 是否多模态：特征（含 v4.1-flash）+ Config.visionModels + 偏好 modelVision。 */
+function effectiveVision(code, name, config) {
+  if (looksMultimodal(code, name)) return true
+  if (Array.isArray(config?.visionModels) && config.visionModels.includes(code)) return true
+  const prefs = readPrefs()
+  if (prefs.modelVision && prefs.modelVision[code] === true) return true
+  if (prefs.modelVision && prefs.modelVision[code] === false) return false
+  return false
+}
+
+/** 模型目录 → 状态接口条目（带倍率、能力与是否勾选）。 */
+function modelEntriesOf(models, config) {
+  const allowed = new Set(effectiveEnabledModels(config))
+  const ratios = effectiveRatios(config)
+  return (Array.isArray(models) ? models : [])
+    .filter((model) => model.kind === 'chat')
+    .map((model) => {
+      const ratio = typeof ratios[model.code] === 'number' ? ratios[model.code] : undefined
+      return {
+        id: model.code,
+        name: model.name || model.code,
+        ability: model.ability || '',
+        ...(ratio === undefined ? {} : { ratio }),
+        enabled: allowed.size === 0 ? true : allowed.has(model.code),
+        thinking: model.thinking === true,
+        search: model.search === true,
+        vision: model.vision === true || effectiveVision(model.code, model.name, config),
+        context: Number(model.context) || 0,
+        maxOutput: Number(model.maxOutput) || 0,
+      }
+    })
+}
+
+/** 写入偏好；写不了返回 false。 */
+function saveWritablePrefs(patch) {
+  try {
+    writePrefs(patch)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 统一 JSON 响应。 */
+function jsonResponse(status, body) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+  })
+}
+
+/** 从 Fetch 请求里读 JSON 体（兼容 Request 与 Node 风格）。 */
+async function readJsonBody(request) {
+  try {
+    if (typeof request.json === 'function') return await request.json()
+  } catch { /* fall through */ }
+  try {
+    if (typeof request.text === 'function') return JSON.parse(await request.text())
+  } catch { /* fall through */ }
+  return {}
+}
+
+/**
+ * 组装状态接口的返回体。
+ *
+ * 未登录/凭据问题一律降级成 signedIn:false（HTTP 仍 200），让底部额度条显示
+ * 「未登录」而不是整条消失；额度拉取失败只写 creditsError，不影响登录态与模型。
+ */
+async function buildStatus(ctx, config, { force = false } = {}) {
+  const dock = dockStateOf(config)
+  const writable = true
+  try {
+    const credential = await readCredentialOf(ctx, config)
+    const account = maskPhone(credential.account) || accountLabel(credential)
+    const userId = await ensureUserId({ authorization: credential.authorization })
+    const models = await accountModels({ authorization: credential.authorization }).catch(() => [])
+    let credits
+    let creditsError
+    try {
+      credits = await creditReader.read({ authorization: credential.authorization, userId, force })
+    } catch (error) {
+      creditsError = String(error?.message ?? error)
+    }
+    const entry = {
+      id: account || 'account',
+      label: account || '云盘账号',
+      ...(credits === undefined ? {} : { credits }),
+      ...(creditsError === undefined ? {} : { creditsError }),
+    }
+    return {
+      signedIn: true,
+      account,
+      expiresAt: credential.expiresAt ?? null,
+      ...(credits === undefined ? {} : { credits }),
+      ...(creditsError === undefined ? {} : { creditsError }),
+      accounts: [entry],
+      models: modelEntriesOf(models, config),
+      dock,
+      writable,
+    }
+  } catch (error) {
+    return {
+      signedIn: false,
+      reason: String(error?.message ?? error),
+      accounts: [],
+      models: [],
+      dock,
+      writable,
+    }
+  }
 }
 
 /** Read the account's state for status text. */
@@ -146,6 +308,8 @@ export function apply(ctx, config) {
   const adapter = new MCloudAdapter({
     displayName,
     readCredential: async () => ({ authorization: (await readCredentialOf(ctx, config)).authorization }),
+    enabledModels: () => effectiveEnabledModels(config),
+    visionOf: (code, name) => effectiveVision(code, name, config),
     attachments: attachments
       ? {
         readImageRequest: (ref, target, signal) => attachments.readImageRequest(ref, target, signal),
@@ -259,6 +423,78 @@ export function apply(ctx, config) {
         return unregister()
       }
     })
+  })
+
+  // 状态、开关与模型白名单三条路由，供对话底部额度条与设置卡片使用。
+  // 与登录路由同一套 connection.fetch 通道：同源 fetch + 页面 cookie 即可到达。
+  ctx.inject(['connection'], (connected) => {
+    const registry = connected.connection?.fetch
+    if (typeof registry?.register !== 'function') return
+
+    connected.effect(() => registry.register({
+      path: STATUS_ROUTE,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        const force = new URL(request.url, 'http://localhost').searchParams.get('force') === '1'
+        try {
+          return jsonResponse(200, await buildStatus(ctx, config, { force }))
+        } catch (error) {
+          return jsonResponse(500, { error: String(error?.message ?? error) })
+        }
+      },
+    }))
+
+    connected.effect(() => registry.register({
+      path: DOCK_ROUTE,
+      methods: ['GET', 'POST'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        if (request.method === 'GET') {
+          return jsonResponse(200, { dock: dockStateOf(config), writable: true })
+        }
+        if (request.method !== 'POST') return jsonResponse(405, { error: 'method not allowed' })
+        const body = await readJsonBody(request)
+        const patch = {}
+        if (typeof body.credits === 'boolean') patch.showCreditDock = body.credits
+        if (typeof body.modelDetail === 'boolean') patch.showModelDetail = body.modelDetail
+        if (!Object.keys(patch).length) return jsonResponse(400, { error: 'expected {credits?, modelDetail?}' })
+        if (!saveWritablePrefs(patch)) return jsonResponse(403, { error: 'dock-not-writable' })
+        const currentDock = dockStateOf(config)
+        return jsonResponse(200, {
+          dock: {
+            credits: patch.showCreditDock ?? currentDock.credits,
+            modelDetail: patch.showModelDetail ?? currentDock.modelDetail,
+          },
+          writable: true,
+        })
+      },
+    }))
+
+    connected.effect(() => registry.register({
+      path: ENABLED_MODELS_ROUTE,
+      methods: ['GET', 'POST'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        if (request.method === 'GET') {
+          return jsonResponse(200, {
+            enabledModels: effectiveEnabledModels(config),
+            writable: true,
+          })
+        }
+        if (request.method !== 'POST') return jsonResponse(405, { error: 'method not allowed' })
+        const body = await readJsonBody(request)
+        if (!Array.isArray(body.enabledModels) || body.enabledModels.some((id) => typeof id !== 'string')) {
+          return jsonResponse(400, { error: 'expected {enabledModels: string[]}' })
+        }
+        if (!saveWritablePrefs({ enabledModels: body.enabledModels })) {
+          return jsonResponse(403, { error: 'enabled-models-not-writable' })
+        }
+        // 通知模型选择器等消费者立即重查 listModels()，保存后无需重启宿主。
+        try { ctx.emit('llm/models-updated', PROVIDER_ID) } catch { /* 事件不可用则静默降级 */ }
+        return jsonResponse(200, { enabledModels: body.enabledModels, writable: true })
+      },
+    }))
   })
 
   ctx.inject(['commands'], (commandable) => {

@@ -20,6 +20,51 @@ window.__ModuleLoader__.load({
      * is that address: a same-origin `fetch` carrying the page cookie reaches it.
      */
     const SIGN_IN_ROUTE = '/api/mcloud-lingxi/login'
+    const STATUS_ROUTE = '/api/mcloud-lingxi/status'
+    const DOCK_ROUTE = '/api/mcloud-lingxi/dock'
+    const ENABLED_MODELS_ROUTE = '/api/mcloud-lingxi/enabled-models'
+
+    const DOCK_STYLES = `
+.mcloud-credits-dock{position:relative;display:inline-flex;align-items:center;min-width:0;max-width:100%;font:inherit}
+.mcloud-credits-trigger{box-sizing:border-box;max-width:100%;min-width:0;padding:3px 7px;border:1px solid transparent;border-radius:7px;
+  background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;line-height:16px;cursor:pointer;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.mcloud-credits-trigger:hover:not(:disabled),.mcloud-credits-trigger[aria-expanded="true"]{background:var(--dsw-alias-interactive-bg-hover);
+  border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary)}
+.mcloud-credits-trigger:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.mcloud-credits-trigger:disabled{opacity:.55;cursor:default}
+.mcloud-credits-panel{position:fixed;z-index:10000;box-sizing:border-box;width:300px;max-width:calc(100vw - 16px);
+  padding:12px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;
+  background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);
+  box-shadow:0 8px 28px rgba(0,0,0,.18);font:inherit;text-align:left}
+.mcloud-credits-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 10px;
+  font-size:12px;font-weight:500;line-height:18px;color:var(--dsw-alias-label-primary)}
+.mcloud-credits-refresh{flex:none;padding:2px 7px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;
+  background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;line-height:16px;cursor:pointer}
+.mcloud-credits-refresh:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.mcloud-credits-refresh:disabled{opacity:.5;cursor:default}
+.mcloud-credits-list{display:flex;flex-direction:column;gap:8px;margin:0;padding:0;list-style:none}
+.mcloud-credits-account{display:flex;align-items:center;gap:7px;min-width:0;font-size:12px;line-height:18px}
+.mcloud-credits-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-label-dimmed)}
+.mcloud-credits-dot-ok{background:var(--dsw-alias-state-success-primary)}
+.mcloud-credits-dot-error{background:var(--dsw-alias-state-error-primary)}
+.mcloud-credits-name{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-secondary)}
+.mcloud-credits-balance{flex:none;color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums}
+.mcloud-credits-empty{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+.mcloud-credits-footnote{margin:10px 0 0;padding-top:8px;border-top:1px solid var(--dsw-alias-border-l2);
+  font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary)}
+.mcloud-credits-settings{display:flex;flex-direction:column;gap:10px;margin:12px 0 0;padding:12px 0 0;
+  border-top:1px solid var(--dsw-alias-border-l2)}
+.mcloud-credits-settings-title{margin:0;font-size:12px;font-weight:500;line-height:18px;color:var(--dsw-alias-label-primary)}
+.mcloud-credits-check{display:flex;align-items:center;gap:7px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
+.mcloud-credits-check input{flex:none;margin:0;accent-color:var(--dsw-alias-brand-primary)}
+.mcloud-credits-check input:disabled{cursor:not-allowed}
+.mcloud-credits-models{display:flex;flex-direction:column;gap:7px;max-height:240px;overflow:auto;margin:0;padding:0}
+.mcloud-credits-message{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}
+.mcloud-credits-message-ok{color:var(--dsw-alias-state-success-primary)}
+.mcloud-credits-model-name{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mcloud-credits-model-ratio{flex:none;font-size:11px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums}
+`
 
     /**
      * This section's copy, one dictionary per language.
@@ -58,6 +103,44 @@ window.__ModuleLoader__.load({
         browserTimeout: '等太久了，登录窗口可能已经关掉。再试一次。',
         browserDivider: '或者粘贴一条令牌',
         browserNote: '登录窗口开在这台机器上。需要 Chrome 或 Edge。',
+        creditsDock: '剩余额度 {amount}',
+        creditsDockPanelTitle: '账号剩余额度',
+        creditsDockRefresh: '刷新',
+        creditsDockRefreshing: '刷新中…',
+        creditsDockEmpty: '暂无账号，请先登录。',
+        creditsDockUpdated: '最近刷新 {time}',
+        creditsDockExhausted: '剩余额度不足',
+        creditsDockPerAccountNote: '额度按账号分别统计',
+        dockProvider: 'Provider 移动云盘灵犀',
+        dockModel: '模型 {name}',
+        dockNoModel: '未选择模型',
+        displayTitle: '显示',
+        displayCredits: '显示剩余额度',
+        displayModelDetail: '显示模型与倍率',
+        modelsTitle: '模型',
+        modelsSave: '保存模型',
+        modelsSaved: '模型选择已保存。',
+        modelsEmpty: '暂无可选模型，请先登录。',
+        unit: 'Token',
+        tabAccount: '账号',
+        tabModels: '模型',
+        tabDisplay: '显示',
+        modelsSelected: '已选 {selected} / {total}',
+        modelsOnlyEnabled: '仅勾选的模型会出现在 DSH 模型选择器里；全选等于不限制。图片输入对所有模型开放（云端视觉处理，通常由火山引擎完成）。',
+        modelsAllSelect: '全选',
+        capThinking: '可思考',
+        capSearch: '联网',
+        capText: '文本',
+        capVision: '原生多模态',
+        modelCtx: '上下文 {value}字',
+        modelCtxUnknown: '上下文 —',
+        modelOut: '输出 {value}',
+        modelOutUnknown: '输出 —',
+        displayHint: '这两项只管输入框工具行那一条显示什么，不影响任何请求。底部每 60 秒重新读一次设置，改动最多一分钟后生效。',
+        displayCreditsDesc: '显示「剩余额度 N」，点开可看各账号剩余额度明细。',
+        displayModelDetailDesc: '在额度右边显示当前模型与倍率；Provider 移动云盘灵犀 是身份标识，不受开关控制。',
+        displayNotWritable: '这个宿主没给插件开配置存储，开关只能看不能改。',
+        modelsNotWritable: '当前宿主只读，模型选择无法保存。',
       },
       en: {
         nav: 'Mobile Cloud',
@@ -86,6 +169,44 @@ window.__ModuleLoader__.load({
         browserTimeout: 'Timed out. The window was probably closed. Try again.',
         browserDivider: 'Or paste a token',
         browserNote: 'The window opens on this machine. It needs Chrome or Edge.',
+        creditsDock: 'Remaining credits: {amount}',
+        creditsDockPanelTitle: 'Remaining credits by account',
+        creditsDockRefresh: 'Refresh',
+        creditsDockRefreshing: 'Refreshing…',
+        creditsDockEmpty: 'No accounts yet. Sign in first.',
+        creditsDockUpdated: 'Last refreshed {time}',
+        creditsDockExhausted: 'Insufficient remaining credits',
+        creditsDockPerAccountNote: 'Credits are tracked separately for each account',
+        dockProvider: 'Provider China Mobile Cloud Lingxi',
+        dockModel: 'Model: {name}',
+        dockNoModel: 'No model selected',
+        displayTitle: 'Display',
+        displayCredits: 'Show remaining credits',
+        displayModelDetail: 'Show model and ratio',
+        modelsTitle: 'Models',
+        modelsSave: 'Save models',
+        modelsSaved: 'Model selection saved.',
+        modelsEmpty: 'No models available yet. Sign in first.',
+        unit: 'Token',
+        tabAccount: 'Account',
+        tabModels: 'Models',
+        tabDisplay: 'Display',
+        modelsSelected: '{selected} / {total} selected',
+        modelsOnlyEnabled: 'Only checked models appear in the DSH model picker; select all means no limit. Image input is available on every model (cloud-side vision, usually Volcano Engine).',
+        modelsAllSelect: 'Select all',
+        capThinking: 'Thinking',
+        capSearch: 'Search',
+        capText: 'Text',
+        capVision: 'Native multimodal',
+        modelCtx: 'ctx {value} chars',
+        modelCtxUnknown: 'ctx —',
+        modelOut: 'out {value}',
+        modelOutUnknown: 'out —',
+        displayHint: 'These two only change what the line in the composer tool row shows; nothing here touches a request. The bar re-reads settings every 60 seconds, so a change can take up to a minute.',
+        displayCreditsDesc: 'Show "Credits: N" in the composer tool row; click it for per-account details.',
+        displayModelDetailDesc: 'Show the current model and rate next to the credits; the provider name is a fixed identity label and is not affected.',
+        displayNotWritable: 'This host gives the plugin nowhere to persist settings, so the switches are read-only.',
+        modelsNotWritable: 'This host is read-only, model selection cannot be saved.',
       },
     }
 
@@ -96,6 +217,314 @@ window.__ModuleLoader__.load({
         (text, [key, value]) => text.replace(new RegExp(`\\{${key}\\}`, 'g'), String(value)),
         template,
       )
+    }
+
+    /** Shorten the labelled name without losing the useful model family. */
+    function baseModelName(name) {
+      return String(name || '')
+        .replace(/[（(][^）)]*(?:思考|推理|reasoning|thinking|vision|image|audio)[^）)]*[）)]/gi, '')
+        .replace(/[（(][^）)]*[）)]/g, '')
+        .trim()
+    }
+
+    /** Locale-independent compact quota formatting, in whole Token units. */
+    function formatCreditAmount(value) {
+      const amount = Number(value)
+      if (!Number.isFinite(amount)) return '—'
+      if (Math.abs(amount) >= 1e8) return `${(amount / 1e8).toFixed(1)}亿`
+      if (Math.abs(amount) >= 1e4) return `${(amount / 1e4).toFixed(1)}万`
+      return String(Math.trunc(amount))
+    }
+
+    function creditErrorReason(data) {
+      const reason = data?.creditsError || data?.accounts?.[0]?.creditsError || data?.reason
+      return reason ? String(reason).slice(0, 240) : ''
+    }
+
+    function accountRows(data) {
+      const accounts = Array.isArray(data?.accounts)
+        ? data.accounts.filter((account) => account && typeof account === 'object')
+        : []
+      const rows = accounts.length
+        ? accounts
+        : data?.account
+          ? [{
+            id: data.account,
+            label: data.account,
+            credits: data.credits,
+            creditsError: data.creditsError,
+          }]
+          : []
+      return rows.map((account, index) => {
+        const balance = account.credits?.balance
+        return {
+          key: `${account.id || account.label || 'account'}:${index}`,
+          label: account.label || account.id || account.account || `#${index + 1}`,
+          balance: Number.isFinite(Number(balance)) ? Number(balance) : null,
+          exhausted: Number(balance) <= 0,
+          error: Boolean(account.creditsError),
+        }
+      })
+    }
+
+    function isDockAvailable(data) {
+      if (data?.signedIn === false) return false
+      const accounts = accountRows(data)
+      return accounts.some((account) => account.balance !== null)
+    }
+
+    function dockErrorMessage(error, data) {
+      const reason = error?.message || creditErrorReason(data)
+      return reason ? String(reason).slice(0, 240) : `HTTP ${error?.status || ''}`.trim()
+    }
+
+    /** Resolve an axis-aligned fixed box from its transformed containing block. */
+    function positionFloatingBox(element, trigger, gap) {
+      const anchor = trigger.getBoundingClientRect()
+      const box = element.getBoundingClientRect()
+      const parentBox = element.offsetParent?.getBoundingClientRect()
+      const originX = parentBox ? parentBox.left - (element.offsetLeft || 0) : 0
+      const originY = parentBox ? parentBox.top - (element.offsetTop || 0) : 0
+      const width = box.width || element.offsetWidth
+      const height = box.height || element.offsetHeight
+      const viewportWidth = window.innerWidth
+      const viewportHeight = window.innerHeight
+      const left = Math.min(Math.max(8, anchor.left), Math.max(8, viewportWidth - width - 8))
+      const above = anchor.top - height - gap >= 8
+      const top = above
+        ? anchor.top - height - gap
+        : Math.min(anchor.bottom + gap, Math.max(8, viewportHeight - height - 8))
+      return {
+        left: `${Math.round(left - originX)}px`,
+        top: `${Math.round(top - originY)}px`,
+      }
+    }
+
+    /**
+     * Inline quota button and account popover, shared by both composer slots.
+     *
+     * The popover is a fixed child of this component, never a document.body
+     * child. It is measured before paint and translated through the offset
+     * parent's transformed origin. A document-level listener only closes it;
+     * it owns no DOM nodes.
+     */
+    function CreditDock(props) {
+      const { t, zone } = props
+      const [, setProjectionRevision] = React.useState(0)
+      const selection = props.useProjection?.('modelSelection')
+      const current = selection?.next ?? selection?.lastUsed
+      const provider = typeof current === 'string' ? current : current?.provider
+      const [data, setData] = React.useState(null)
+      const [refreshing, setRefreshing] = React.useState(false)
+      const [open, setOpen] = React.useState(false)
+      const [updatedAt, setUpdatedAt] = React.useState(null)
+      const [error, setError] = React.useState('')
+      const panelRef = React.useRef(null)
+      const triggerRef = React.useRef(null)
+      const mountedRef = React.useRef(true)
+      const requestRef = React.useRef(null)
+      const lastProviderRef = React.useRef(provider)
+
+      // The projection is a live store rather than a React subscription. Refresh
+      // this leaf on projection changes so signing out or switching provider
+      // hides the dock immediately.
+      React.useEffect(() => {
+        const projection = props.useProjection
+        if (typeof projection?.subscribe !== 'function') return undefined
+        const unsubscribe = projection.subscribe(
+          (event) => {
+            if (event?.kind === 'modelSelection' || event?.type === 'modelSelection') {
+              setProjectionRevision((revision) => revision + 1)
+            }
+          },
+        )
+        return () => {
+          if (typeof unsubscribe === 'function') unsubscribe()
+        }
+      }, [props.useProjection])
+
+      const refresh = React.useCallback(async (force = false) => {
+        if (requestRef.current) return requestRef.current
+        const request = (async () => {
+          setRefreshing(true)
+          setError('')
+          try {
+            const response = await fetch(force ? `${STATUS_ROUTE}?force=1` : STATUS_ROUTE, {
+              credentials: 'same-origin',
+            })
+            const next = await response.json().catch(() => ({}))
+            if (!mountedRef.current) return
+            if (!response.ok) {
+              setError(dockErrorMessage({ status: response.status }, next))
+              return
+            }
+            setData(next)
+            setUpdatedAt(new Date())
+          } catch (reason) {
+            if (mountedRef.current) setError(dockErrorMessage(reason))
+          } finally {
+            if (mountedRef.current) setRefreshing(false)
+            requestRef.current = null
+          }
+        })()
+        requestRef.current = request
+        return request
+      }, [])
+
+      React.useEffect(() => {
+        mountedRef.current = true
+        if (provider !== 'mcloud') return undefined
+        void refresh()
+        const timer = window.setInterval(() => void refresh(), 60_000)
+        return () => {
+          mountedRef.current = false
+          window.clearInterval(timer)
+          requestRef.current = null
+        }
+      }, [provider, refresh])
+
+      React.useEffect(() => {
+        if (provider !== lastProviderRef.current) {
+          lastProviderRef.current = provider
+          setOpen(false)
+          setData(null)
+          setUpdatedAt(null)
+          setError('')
+        }
+      }, [provider])
+
+      React.useLayoutEffect(() => {
+        if (!open) return undefined
+        const panel = panelRef.current
+        const trigger = triggerRef.current
+        if (!panel || !trigger) return undefined
+        const place = () => {
+          const position = positionFloatingBox(panel, trigger, 8)
+          panel.style.left = position.left
+          panel.style.top = position.top
+        }
+        place()
+        const close = (event) => {
+          const target = event?.target
+          if (target === trigger || trigger?.contains(target)) return
+          if (target && panel.contains(target)) return
+          setOpen(false)
+        }
+        const escape = (event) => {
+          if (event.key === 'Escape') {
+            setOpen(false)
+            trigger?.focus?.()
+          }
+        }
+        const onScroll = (event) => {
+          if (event?.target && (event.target === trigger || panel.contains(event.target))) return
+          setOpen(false)
+        }
+        document.addEventListener('pointerdown', close, true)
+        document.addEventListener('keydown', escape, true)
+        window.addEventListener('scroll', onScroll, true)
+        window.addEventListener('resize', place)
+        return () => {
+          document.removeEventListener('pointerdown', close, true)
+          document.removeEventListener('keydown', escape, true)
+          window.removeEventListener('scroll', onScroll, true)
+          window.removeEventListener('resize', place)
+        }
+      }, [open])
+
+      // All hooks stay above this guard: provider changes are ordinary renders,
+      // not conditional hook calls.
+      if (provider !== 'mcloud') return null
+
+      const accounts = accountRows(data)
+      const rows = accounts.length
+        ? accounts
+        : [{ key: 'primary', label: data?.account || '—', balance: null, error: true }]
+      const hasAccountData = accounts.length > 0
+      const currentModelId = current?.model || current?.id || ''
+      const modelEntry = Array.isArray(data?.models)
+        ? data.models.find((entry) => entry && entry.id === currentModelId)
+        : undefined
+      const modelName = baseModelName(modelEntry?.name || current?.name || currentModelId)
+      const ratioRaw = modelEntry?.ratio ?? current?.ratio
+      const ratio = Number.isFinite(Number(ratioRaw)) && ratioRaw !== null && ratioRaw !== undefined && ratioRaw !== ''
+        ? Number(ratioRaw)
+        : null
+      const showCredits = data?.dock?.credits !== false
+      const showModel = data?.dock?.modelDetail !== false && Boolean(modelName)
+      const modelText = showModel
+        ? fill(t('dockModel'), { name: modelName }) + (ratio === null ? '' : ` · ${ratio}x`)
+        : ''
+      const available = isDockAvailable(data)
+      const amount = available
+        ? `${formatCreditAmount(data.credits?.balance ?? accounts.reduce((total, account) => total + (account.balance || 0), 0))} ${t('unit')}`
+        : data?.signedIn === false
+          ? t('creditsDockEmpty')
+          : fill(t('creditsDock'), { amount: '—' })
+      const segments = []
+      if (showCredits) segments.push(amount)
+      if (zone === 'dock') {
+        segments.push(t('dockProvider'))
+        if (modelText) segments.push(modelText)
+      }
+      const label = segments.filter(Boolean).join(' · ')
+      if (!label) return null
+
+      const time = updatedAt
+        ? `${String(updatedAt.getHours()).padStart(2, '0')}:${String(updatedAt.getMinutes()).padStart(2, '0')}`
+        : '—'
+      const panel = open
+        ? h('div', {
+          ref: panelRef,
+          className: 'mcloud-credits-panel',
+          role: 'dialog',
+          'aria-label': t('creditsDockPanelTitle'),
+          onClick: (event) => event.stopPropagation(),
+        },
+        h('div', { className: 'mcloud-credits-heading' },
+          h('span', null, t('creditsDockPanelTitle')),
+          h('button', {
+            type: 'button',
+            className: 'mcloud-credits-refresh',
+            disabled: refreshing,
+            onClick: () => void refresh(true),
+          }, refreshing ? t('creditsDockRefreshing') : t('creditsDockRefresh'))),
+        hasAccountData
+          ? h('ul', { className: 'mcloud-credits-list' }, rows.map((account) => h('li', {
+            key: account.key,
+            className: 'mcloud-credits-account',
+          },
+          h('span', {
+            className: `mcloud-credits-dot ${account.error ? 'mcloud-credits-dot-error' : account.balance !== null ? 'mcloud-credits-dot-ok' : ''}`,
+            'aria-hidden': true,
+          }),
+          h('span', { className: 'mcloud-credits-name', title: account.label }, account.label),
+          h('span', {
+            className: 'mcloud-credits-balance',
+            title: account.exhausted ? t('creditsDockExhausted') : undefined,
+          }, account.balance === null ? t('creditsDockExhausted') : `${formatCreditAmount(account.balance)} ${t('unit')}`))))
+          : h('p', { className: 'mcloud-credits-empty' }, data?.signedIn === false ? t('creditsDockEmpty') : error || t('creditsDockEmpty')),
+        error && hasAccountData
+          ? h('p', { className: 'mcloud-credits-message', role: 'status' }, error)
+          : null,
+        h('p', { className: 'mcloud-credits-footnote' },
+          `${fill(t('creditsDockUpdated'), { time })} · ${t('creditsDockPerAccountNote')}`))
+        : null
+
+      return h(React.Fragment, null,
+        h('style', { 'data-mcloud-lingxi': 'credits-dock' }, DOCK_STYLES),
+        h('span', { className: 'mcloud-credits-dock' },
+          h('button', {
+            ref: triggerRef,
+            type: 'button',
+            className: 'mcloud-credits-trigger',
+            title: label,
+            'aria-label': label,
+            'aria-haspopup': 'dialog',
+            'aria-expanded': open,
+            onClick: () => setOpen((value) => !value),
+          }, label),
+          panel))
     }
 
     /**
@@ -116,6 +545,12 @@ window.__ModuleLoader__.load({
       const [draft, setDraft] = React.useState('')
       const [busy, setBusy] = React.useState(false)
       const [message, setMessage] = React.useState(null)
+      const [statusData, setStatusData] = React.useState(null)
+      const [dockDraft, setDockDraft] = React.useState({ credits: true, modelDetail: true })
+      const [modelDraft, setModelDraft] = React.useState([])
+      const [settingsBusy, setSettingsBusy] = React.useState('')
+      const [settingsMessage, setSettingsMessage] = React.useState(null)
+      const [activeTab, setActiveTab] = React.useState('account')
 
       const describe = React.useCallback(async () => {
         try {
@@ -133,9 +568,77 @@ window.__ModuleLoader__.load({
         }
       }, [remote])
 
+      const readStatus = React.useCallback(async () => {
+        try {
+          const response = await fetch(STATUS_ROUTE, { credentials: 'same-origin' })
+          const next = await response.json().catch(() => ({}))
+          if (!response.ok) throw new Error(dockErrorMessage({ status: response.status }, next))
+          setStatusData(next)
+          setDockDraft({
+            credits: next.dock?.credits !== false,
+            modelDetail: next.dock?.modelDetail !== false,
+          })
+          const list = Array.isArray(next.models) ? next.models : []
+          const enabledIds = list.filter((model) => model.enabled !== false).map((model) => model.id)
+          setModelDraft(list.length > 0 && enabledIds.length === list.length ? [] : enabledIds)
+        } catch (reason) {
+          setSettingsMessage({ kind: 'error', text: fill(t('readFailed'), { reason: dockErrorMessage(reason) }) })
+        }
+      }, [t])
+
       React.useEffect(() => {
         void describe()
-      }, [describe])
+        void readStatus()
+      }, [describe, readStatus])
+
+      const postJson = React.useCallback(async (route, body) => {
+        const response = await fetch(route, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+        const result = await response.json().catch(() => ({}))
+        if (!response.ok) {
+          throw new Error(dockErrorMessage({ status: response.status }, result))
+        }
+        return result
+      }, [])
+
+      const saveDock = React.useCallback(async () => {
+        setSettingsBusy('dock')
+        setSettingsMessage(null)
+        try {
+          const result = await postJson(DOCK_ROUTE, {
+            credits: dockDraft.credits === true,
+            modelDetail: dockDraft.modelDetail === true,
+          })
+          setStatusData((current) => ({ ...current, dock: result.dock || dockDraft, writable: result.writable }))
+        } catch (reason) {
+          setSettingsMessage({ kind: 'error', text: fill(t('saveFailed'), { reason: dockErrorMessage(reason) }) })
+        } finally {
+          setSettingsBusy('')
+        }
+      }, [dockDraft, postJson, t])
+
+      const saveModels = React.useCallback(async () => {
+        setSettingsBusy('models')
+        setSettingsMessage(null)
+        try {
+          const allSelected = (statusData?.models || []).length > 0 && modelDraft.length === 0
+          const result = await postJson(ENABLED_MODELS_ROUTE, { enabledModels: allSelected ? [] : modelDraft })
+          setStatusData((current) => ({
+            ...current,
+            models: (current?.models || []).map((model) => ({ ...model, enabled: modelDraft.length === 0 || modelDraft.includes(model.id) })),
+            writable: result.writable,
+          }))
+          setSettingsMessage({ kind: 'ok', text: t('modelsSaved') })
+        } catch (reason) {
+          setSettingsMessage({ kind: 'error', text: fill(t('saveFailed'), { reason: dockErrorMessage(reason) }) })
+        } finally {
+          setSettingsBusy('')
+        }
+      }, [modelDraft, postJson, statusData?.models, t])
 
       const save = React.useCallback(async () => {
         const value = draft.trim()
@@ -155,10 +658,11 @@ window.__ModuleLoader__.load({
           setDraft('')
           setMessage({ kind: 'ok', text: t('saved') })
           await describe()
+          await readStatus()
         } finally {
           setBusy(false)
         }
-      }, [draft, describe, remote, t])
+      }, [draft, describe, readStatus, remote, t])
 
       const clear = React.useCallback(async () => {
         setBusy(true)
@@ -172,10 +676,11 @@ window.__ModuleLoader__.load({
           }
           setMessage({ kind: 'ok', text: t('cleared') })
           await describe()
+          await readStatus()
         } finally {
           setBusy(false)
         }
-      }, [describe, remote, t])
+      }, [describe, readStatus, remote, t])
 
       /**
        * Set while this card is mounted.
@@ -226,6 +731,7 @@ window.__ModuleLoader__.load({
                 setMessage({ kind: 'ok', text: fill(t('browserDone'), { account: state.account || '' }) })
               }
               await describe()
+              await readStatus()
               return
             }
             if (state.phase === 'failed') {
@@ -243,7 +749,7 @@ window.__ModuleLoader__.load({
         } finally {
           if (mounted.current) setBusy(false)
         }
-      }, [describe, t])
+      }, [describe, readStatus, t])
 
       const heading = h('h2', { className: 'mcloud-title' }, t('title'))
       const intro = h('p', { className: 'mcloud-intro' }, t('intro'))
@@ -310,19 +816,127 @@ window.__ModuleLoader__.load({
 
       const divider = h('p', { className: 'mcloud-divider' }, t('browserDivider'))
       const help = h('p', { className: 'mcloud-hint' }, t('tokenHelp'))
+      const writable = statusData?.writable === true
+      const models = statusData?.models || []
+      const settingsFeedback = settingsMessage
+        ? h('p', {
+          className: settingsMessage.kind === 'error' ? 'mcloud-credits-message' : 'mcloud-credits-message mcloud-credits-message-ok',
+          role: 'status',
+          'aria-live': 'polite',
+        }, settingsMessage.text)
+        : null
+      const displaySettings = h('section', { className: 'mcloud-panel mcloud-credits-settings', 'aria-label': t('displayTitle') },
+        h('div', { className: 'mcloud-settings-head' },
+          h('div', { className: 'mcloud-settings-heading' },
+            h('h3', { className: 'mcloud-credits-settings-title' }, t('displayTitle')),
+            h('p', { className: 'mcloud-hint' }, t('displayHint'))),
+          !writable ? h('span', { className: 'mcloud-readonly' }, t('displayNotWritable')) : null),
+        h('div', { className: 'mcloud-display-list' },
+          h('label', { className: 'mcloud-display-row' },
+            h('input', {
+              type: 'checkbox',
+              checked: dockDraft.credits,
+              disabled: !writable || settingsBusy === 'dock',
+              onChange: (event) => setDockDraft((value) => ({ ...value, credits: event.target.checked })),
+            }),
+            h('span', { className: 'mcloud-display-text' },
+              h('span', { className: 'mcloud-display-label' }, t('displayCredits')),
+              h('span', { className: 'mcloud-display-desc' }, t('displayCreditsDesc')))),
+          h('label', { className: 'mcloud-display-row' },
+            h('input', {
+              type: 'checkbox',
+              checked: dockDraft.modelDetail,
+              disabled: !writable || settingsBusy === 'dock',
+              onChange: (event) => setDockDraft((value) => ({ ...value, modelDetail: event.target.checked })),
+            }),
+            h('span', { className: 'mcloud-display-text' },
+              h('span', { className: 'mcloud-display-label' }, t('displayModelDetail')),
+              h('span', { className: 'mcloud-display-desc' }, t('displayModelDetailDesc'))))),
+        h('div', { className: 'mcloud-actions mcloud-actions-end' },
+          h('button', {
+            type: 'button',
+            className: 'mcloud-button mcloud-button-primary',
+            disabled: !writable || settingsBusy === 'dock',
+            onClick: () => void saveDock(),
+          }, settingsBusy === 'dock' ? t('saving') : t('save'))))
+      const selectedCount = modelDraft.length === 0 ? models.length : modelDraft.filter((id) => models.some((model) => model.id === id)).length
+      const modelSettings = h('section', { className: 'mcloud-panel mcloud-credits-settings', 'aria-label': t('modelsTitle') },
+        h('div', { className: 'mcloud-models-head' },
+          h('div', { className: 'mcloud-settings-heading' },
+            h('h3', { className: 'mcloud-credits-settings-title' }, t('modelsTitle')),
+            h('p', { className: 'mcloud-hint' }, t('modelsOnlyEnabled'))),
+          h('span', { className: 'mcloud-models-count' }, fill(t('modelsSelected'), { selected: selectedCount, total: models.length }))),
+        !writable ? h('p', { className: 'mcloud-hint' }, t('modelsNotWritable')) : null,
+        models.length
+          ? h('div', { className: 'mcloud-model-list' }, models.map((model) => h('label', { key: model.id, className: 'mcloud-model-row' },
+            h('input', {
+              type: 'checkbox',
+              checked: modelDraft.length === 0 || modelDraft.includes(model.id),
+              disabled: !writable || settingsBusy === 'models',
+              onChange: (event) => {
+                const checked = event.target.checked
+                setModelDraft((value) => {
+                  const selected = value.length === 0 ? models.map((entry) => entry.id) : value
+                  return checked
+                    ? Array.from(new Set([...selected, model.id]))
+                    : selected.filter((id) => id !== model.id)
+                })
+              },
+            }),
+            h('span', { className: 'mcloud-model-main' },
+              h('span', { className: 'mcloud-model-name', title: model.ability || model.name || model.id }, model.name || model.id),
+              h('span', { className: 'mcloud-model-tags' },
+                model.vision === true ? h('span', { className: 'mcloud-tag mcloud-tag-modality' }, t('capVision')) : null,
+                model.thinking === true ? h('span', { className: 'mcloud-tag' }, t('capThinking')) : null,
+                model.search === true ? h('span', { className: 'mcloud-tag' }, t('capSearch')) : null)),
+            h('span', { className: 'mcloud-model-meta' },
+              h('span', null, model.context ? fill(t('modelCtx'), { value: formatCreditAmount(model.context) }) : t('modelCtxUnknown')),
+              h('span', null, model.maxOutput ? fill(t('modelOut'), { value: formatCreditAmount(model.maxOutput) }) : t('modelOutUnknown'))),
+            h('span', {
+              className: 'mcloud-model-ratio',
+              title: Number.isFinite(Number(model.ratio)) ? `Ratio: ${Number(model.ratio)}` : undefined,
+            }, Number.isFinite(Number(model.ratio)) ? `${Number(model.ratio)}×` : '—'))))
+          : h('div', { className: 'mcloud-models-empty' },
+            h('span', { className: 'mcloud-models-empty-icon', 'aria-hidden': true }, '◇'),
+            h('p', { className: 'mcloud-hint' }, t('modelsEmpty'))),
+        h('div', { className: 'mcloud-actions mcloud-actions-end' },
+          h('button', {
+            type: 'button',
+            className: 'mcloud-button',
+            disabled: !writable || models.length === 0 || selectedCount === models.length || settingsBusy === 'models',
+            onClick: () => setModelDraft([]),
+          }, t('modelsAllSelect')),
+          h('button', {
+            type: 'button',
+            className: 'mcloud-button mcloud-button-primary',
+            disabled: !writable || models.length === 0 || settingsBusy === 'models',
+            onClick: () => void saveModels(),
+          }, settingsBusy === 'models' ? t('saving') : t('modelsSave'))))
 
-      return h('div', { className: 'mcloud-section' },
-        heading,
-        intro,
-        statusLine,
+      const tabBar = h('div', { className: 'mcloud-tabs', role: 'tablist' },
+        h('button', { type: 'button', role: 'tab', 'aria-selected': activeTab === 'account', className: `mcloud-tab${activeTab === 'account' ? ' mcloud-tab-active' : ''}`, onClick: () => setActiveTab('account') }, t('tabAccount')),
+        h('button', { type: 'button', role: 'tab', 'aria-selected': activeTab === 'models', className: `mcloud-tab${activeTab === 'models' ? ' mcloud-tab-active' : ''}`, onClick: () => setActiveTab('models') }, t('tabModels')),
+        h('button', { type: 'button', role: 'tab', 'aria-selected': activeTab === 'display', className: `mcloud-tab${activeTab === 'display' ? ' mcloud-tab-active' : ''}`, onClick: () => setActiveTab('display') }, t('tabDisplay')))
+
+      const accountPanel = h('div', { className: 'mcloud-panel mcloud-panel-stack' },
         h('div', { className: 'mcloud-actions' }, browserButton),
         feedback,
         divider,
         h('label', { className: 'mcloud-label', htmlFor: 'mcloud-token' }, t('tokenLabel')),
         input,
         help,
-        h('div', { className: 'mcloud-actions' }, saveButton, clearButton),
+        h('div', { className: 'mcloud-actions mcloud-actions-end' }, saveButton, clearButton),
         h('p', { className: 'mcloud-hint' }, t('browserNote')))
+
+      return h('div', { className: 'mcloud-section' },
+        heading,
+        intro,
+        statusLine,
+        tabBar,
+        activeTab === 'account' ? accountPanel : null,
+        activeTab === 'models' ? modelSettings : null,
+        activeTab === 'display' ? displaySettings : null,
+        settingsFeedback)
     }
 
     /**
@@ -370,6 +984,50 @@ window.__ModuleLoader__.load({
 .mcloud-divider{margin:8px 0 0;padding-top:10px;font-size:11px;
   border-top:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-tertiary)}
 .mcloud-ok{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-success-primary)}
+.mcloud-tabs{display:inline-flex;gap:2px;margin:2px 0 12px;padding:3px;border-radius:12px;background:var(--dsw-alias-bg-layer-2)}
+.mcloud-tab{box-sizing:border-box;height:28px;padding:0 16px;border:1px solid transparent;border-radius:9px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;font-weight:400;cursor:pointer;white-space:nowrap}
+.mcloud-tab:hover:not(:disabled){color:var(--dsw-alias-label-primary)}
+.mcloud-tab-active{background:var(--dsw-alias-bg-layer-1);border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary);font-weight:600}
+.mcloud-tab:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.mcloud-panel{display:flex;flex-direction:column;gap:10px;padding:14px 16px 16px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1)}
+.mcloud-panel-stack{padding:16px}
+.mcloud-credits-settings{display:flex;flex-direction:column;gap:14px;margin:0}
+.mcloud-credits-settings-title{margin:0;font-size:13px;font-weight:600;line-height:20px;color:var(--dsw-alias-label-primary)}
+.mcloud-credits-check{display:flex;align-items:center;gap:8px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
+.mcloud-credits-check input{flex:none;margin:0;accent-color:var(--dsw-alias-brand-primary)}
+.mcloud-settings-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+.mcloud-settings-heading{display:flex;flex-direction:column;gap:4px;min-width:0}
+.mcloud-readonly{flex:none;max-width:220px;font-size:11px;line-height:17px;color:var(--dsw-alias-label-tertiary)}
+.mcloud-display-list{display:flex;flex-direction:column;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;overflow:hidden}
+.mcloud-display-row{display:flex;align-items:flex-start;gap:10px;padding:12px;background:var(--dsw-alias-bg-layer-1);cursor:pointer}
+.mcloud-display-row+.mcloud-display-row{border-top:1px solid var(--dsw-alias-border-l2)}
+.mcloud-display-row:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.mcloud-display-row input{flex:none;margin:2px 0 0;accent-color:var(--dsw-alias-brand-primary);cursor:pointer}
+.mcloud-display-row input:disabled{cursor:not-allowed}
+.mcloud-display-text{display:flex;flex-direction:column;gap:3px;min-width:0}
+.mcloud-display-label{font-size:13px;line-height:20px;color:var(--dsw-alias-label-primary)}
+.mcloud-display-desc{font-size:11px;line-height:17px;color:var(--dsw-alias-label-tertiary)}
+.mcloud-actions-end{justify-content:flex-end;flex-wrap:wrap}
+.mcloud-credits-message{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}
+.mcloud-credits-message-ok{color:var(--dsw-alias-state-success-primary)}
+.mcloud-models-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.mcloud-models-count{flex:none;padding:2px 8px;border-radius:10px;background:var(--dsw-alias-bg-layer-2);font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums}
+.mcloud-model-list{display:flex;flex-direction:column;gap:8px;max-height:360px;overflow:auto;margin:0;padding:0 2px 2px 0}
+.mcloud-model-row{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-1);font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);cursor:pointer;transition:background .12s,border-color .12s}
+.mcloud-model-row:hover{background:var(--dsw-alias-interactive-bg-hover);border-color:var(--dsw-alias-border-l3)}
+.mcloud-model-row:has(input:checked){border-color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-bg-layer-2)}
+.mcloud-model-row:has(input:disabled){cursor:not-allowed;opacity:.6}
+.mcloud-model-row input{flex:none;margin:0;accent-color:var(--dsw-alias-brand-primary);cursor:pointer}
+.mcloud-model-main{display:flex;align-items:center;gap:8px;min-width:120px;flex:1}
+.mcloud-model-name{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-primary);font-size:13px;font-weight:500}
+.mcloud-model-tags{display:inline-flex;gap:4px;flex:none}
+.mcloud-tag{flex:none;padding:0 6px;border:1px solid var(--dsw-alias-border-l3);border-radius:6px;font-size:10px;line-height:16px;background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-secondary)}
+.mcloud-model-meta{display:flex;gap:10px;flex:none;font-size:11px;line-height:18px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums}
+.mcloud-model-meta>span+span{position:relative}
+.mcloud-model-meta>span+span:before{content:"·";position:absolute;left:-6px;color:var(--dsw-alias-label-dimmed)}
+.mcloud-model-ratio{box-sizing:border-box;flex:none;min-width:44px;padding:0 6px;border-radius:6px;background:var(--dsw-alias-bg-layer-2);font-size:11px;line-height:20px;text-align:center;color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums}
+.mcloud-models-empty{display:flex;flex-direction:column;align-items:center;gap:8px;padding:32px 16px;border:1px dashed var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-2);text-align:center}
+.mcloud-models-empty-icon{font-size:24px;line-height:24px;color:var(--dsw-alias-label-dimmed)}
 `
 
     /**
@@ -433,6 +1091,16 @@ window.__ModuleLoader__.load({
           name: 'settings.section.icon',
           id: SECTION_ID,
         }, NavIcon))
+
+        ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+          name: 'conversation.input.left', id: 'mcloud-credits-bar', order: 30, locale: LOCALE_NAMESPACE,
+          inject: () => ({ t, zone: 'bar' }),
+        }, CreditDock))
+
+        ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+          name: 'conversation.composer.dock', id: 'mcloud-credits', order: 30, locale: LOCALE_NAMESPACE,
+          inject: () => ({ t, zone: 'dock' }),
+        }, CreditDock))
       },
     }
   },
