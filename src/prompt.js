@@ -43,7 +43,13 @@ export function contentToText(content) {
     else if (block.type === 'image') parts.push('[图片]')
     else if (block.type === 'file') parts.push(`[文件 ${block.attachment?.name || '未命名'}]`)
     else if (block.type === 'tool-call') {
-      parts.push(`【工具调用 name=${block.name}】${block.arguments || '{}'}`)
+      // 历史里必须用「规范格式」写回工具调用：模型会照抄它看到的格式，而解析器
+      // 只认 <tool_call>。写成【工具调用 name=…】会让模型学错格式、把调用当正文
+      // 输出（README「输出问题」）。arguments 可能是 JSON 字符串或对象，两种都接。
+      const args = typeof block.arguments === 'string'
+        ? block.arguments
+        : JSON.stringify(block.arguments ?? {})
+      parts.push(`<tool_call>{"name":${JSON.stringify(block.name)},"arguments":${args || '{}'}}</tool_call>`)
     }
   }
   return parts.join('\n')

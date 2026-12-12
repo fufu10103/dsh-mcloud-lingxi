@@ -17,12 +17,23 @@
 export const MARKER_OPEN = '<tool_call>'
 export const MARKER_CLOSE = '</tool_call>'
 
+/**
+ * 中文叙述式工具调用标记（`【工具调用 name=…】{…}`）。
+ *
+ * 历史里曾经把上一轮的工具调用渲染成这种叙述文本（见 prompt.js），模型会照抄
+ * 它看到的格式，所以解析器必须同时认这一种；否则整段调用会被当成正文泄漏到
+ * 对话里（README「输出问题」）。这是兜底，不是推荐格式——推荐格式仍是
+ * `<tool_call>…</tool_call>`。
+ */
+export const CJK_MARKER_OPEN = '【工具调用'
+const CJK_CALL_PATTERN = /【工具调用\s+name\s*=\s*([^】]*)】\s*/g
+
 const WRAPPER_PATTERN = /<\/?tool_calls\s*>/gi
 const TOOL_CALL_PATTERN = /<tool_call(\s[^>]*)?>\s*([\s\S]*?)\s*<\/tool_call>/g
 const TOOL_CALL_OPEN_PATTERN = /<tool_call(\s[^>]*)?>\s*([\s\S]*)$/
 const INVOKE_PATTERN = /<invoke(\s[^>]*)?>\s*([\s\S]*?)\s*<\/invoke>/g
 const PARAMETER_PATTERN = /<parameter(\s[^>]*)?>\s*([\s\S]*?)\s*<\/parameter>/g
-const BROKEN_MARKUP_PATTERN = /<\/?(?:arg_value|DSML|invoke|parameter)\b/i
+const BROKEN_MARKUP_PATTERN = /<\/?(?:arg_value|DSML|invoke|parameter)\b|【工具调用/i
 
 /** What to re-ask when a turn produced tool-shaped noise instead of a call. */
 export const TOOL_CALL_REMINDER =
@@ -56,6 +67,7 @@ export function renderToolManual(tools) {
     '4. 只需要回答、不需要动手时，不要输出标记；',
     '5. 你会拿到形如【工具结果】的回灌内容，据此继续，不要假装自己已经执行过；',
     '6. 只用上面这一种标记，不要使用 DSML、invoke、parameter、arg_value 等标签。',
+    '7. 严禁把工具调用写成「【工具调用 name=…】」或「【工具结果】」这类叙述文字；调用一律用 <tool_call> 标记。',
   ].join('\n')
 }
 
@@ -68,8 +80,9 @@ export function looksLikeBrokenMarkup(text) {
  * Split a growing answer so that no partial marker is ever emitted.
  *
  * The stream delivers increments, so at any point the tail may be the first
- * characters of `<tool_call>`. Those characters are held back until they either
- * complete a marker (stop emitting) or turn out to be ordinary text (emit).
+ * characters of `<tool_call>` (or of the tolerated `【工具调用`). Those
+ * characters are held back until they either complete a marker (stop emitting)
+ * or turn out to be ordinary text (emit).
  *
  * @param options whether marker holding is on at all.
  * @returns a splitter over the accumulated text.
@@ -84,6 +97,7 @@ export function createMarkerSplitter({ enabled = true } = {}) {
     || '<tool_call'.startsWith(tail)
     || '<tool_calls>'.startsWith(tail)
     || '<invoke'.startsWith(tail)
+    || CJK_MARKER_OPEN.startsWith(tail)
 
   return {
     push(accumulated) {
@@ -95,7 +109,7 @@ export function createMarkerSplitter({ enabled = true } = {}) {
         return delta
       }
       if (markerIndex < 0) {
-        const candidates = [MARKER_OPEN, '<tool_call', '<tool_calls>', '<invoke']
+        const candidates = [MARKER_OPEN, '<tool_call', '<tool_calls>', '<invoke', CJK_MARKER_OPEN]
           .map((marker) => full.indexOf(marker))
           .filter((index) => index >= 0)
         if (candidates.length) markerIndex = Math.min(...candidates)
@@ -147,6 +161,39 @@ function parseJsonObject(text) {
   return attempt(source) ?? attempt(source.match(/\{[\s\S]*\}/)?.[0] ?? '')
 }
 
+/**
+ * 从 `startIndex`（必须指向 `{`）开始取一个配平的 JSON 对象子串。
+ *
+ * 中文叙述式标记后面的参数是裸 JSON，可能是多行、含嵌套对象，用正则的懒惰量词
+ * 会截断。这里按括号配平扫描，字符串里的括号不计入。
+ *
+ * @param source 完整文本。
+ * @param startIndex 左花括号的下标。
+ * @returns 配平的 JSON 子串，取不到返回空串。
+ */
+function balancedJsonAt(source, startIndex) {
+  if (startIndex < 0 || source[startIndex] !== '{') return ''
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let index = startIndex; index < source.length; index++) {
+    const ch = source[index]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (ch === '\\') escaped = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') inString = true
+    else if (ch === '{' || ch === '[') depth++
+    else if (ch === '}' || ch === ']') {
+      depth--
+      if (depth === 0) return source.slice(startIndex, index + 1)
+    }
+  }
+  return ''
+}
+
 function parameterValue(text) {
   const source = String(text ?? '').trim()
   if (!source) return ''
@@ -165,6 +212,7 @@ function stripMarkup(text) {
     .replace(TOOL_CALL_PATTERN, '')
     .replace(INVOKE_PATTERN, '')
     .replace(WRAPPER_PATTERN, '')
+    .replace(/【工具调用\s+name\s*=[^】]*】\s*(?:\{[\s\S]*?\})?/g, '')
     .replace(/```[a-zA-Z0-9_-]*\s*```/g, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
@@ -183,7 +231,10 @@ function stripMarkup(text) {
 export function extractToolCalls(text, tools) {
   const source = String(text ?? '')
   const names = new Set((tools ?? []).map((tool) => tool?.name).filter(Boolean))
-  if (!names.size || (!source.includes('<tool_call') && !source.includes('<invoke'))) {
+  if (!names.size
+    || (!source.includes('<tool_call')
+      && !source.includes('<invoke')
+      && !source.includes(CJK_MARKER_OPEN))) {
     return { calls: [], text: stripMarkup(source), rejected: [] }
   }
 
@@ -262,6 +313,24 @@ export function extractToolCalls(text, tools) {
       addCall(parsed.name || parsed.tool || attributeOf(unclosed[1], 'name'), parsed.arguments ?? parsed.args ?? parsed)
     }
     remaining = remaining.replace(unclosed[0], '')
+  }
+
+  // 兼容中文叙述式调用（【工具调用 name=X】{json}）：历史曾用这种格式，模型会照抄。
+  for (;;) {
+    CJK_CALL_PATTERN.lastIndex = 0
+    const cjk = CJK_CALL_PATTERN.exec(remaining)
+    if (!cjk) break
+    const name = (cjk[1] || '').trim()
+    const jsonStart = remaining.indexOf('{', CJK_CALL_PATTERN.lastIndex)
+    const body = jsonStart >= 0 ? balancedJsonAt(remaining, jsonStart) : ''
+    const parsed = body ? parseJsonObject(body) : null
+    if (parsed) {
+      addCall(name || parsed.name || parsed.tool, parsed.arguments ?? parsed.args ?? parsed.parameters ?? parsed)
+    } else {
+      rejected.push(`${name || '(无名)'}：调用内容不是合法 JSON`)
+    }
+    const cutEnd = jsonStart >= 0 && body ? jsonStart + body.length : cjk.index + cjk[0].length
+    remaining = remaining.slice(0, cjk.index) + remaining.slice(cutEnd)
   }
 
   return { calls, text: stripMarkup(remaining), rejected }

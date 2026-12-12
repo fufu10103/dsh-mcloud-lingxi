@@ -481,11 +481,15 @@ export const PROVIDER_ID = 'mcloud'
  * account reports, so the model picker offers only switchable models.
  */
 export class MCloudAdapter extends LlmAdapter {
-  constructor({ displayName, readCredential, attachments }) {
+  constructor({ displayName, readCredential, attachments, enabledModels, visionOf }) {
     super()
     this.displayName = displayName
     this.readCredential = readCredential
     this.attachments = attachments
+    // 模型选择器白名单：返回 string[]，空数组表示全部。
+    this.enabledModels = enabledModels
+    // 模态判定（代号/名称 → 是否视觉），由 Host 注入以共享同一套规则。
+    this.visionOf = visionOf
   }
 
   providerInfo(provider) {
@@ -509,13 +513,19 @@ export class MCloudAdapter extends LlmAdapter {
       models = fallbackModels()
     }
     if (!models.length) models = fallbackModels()
-    return models
-      .filter((model) => model.kind !== 'image' && model.kind !== 'video')
+    const selectable = models.filter((model) => model.kind !== 'image' && model.kind !== 'video')
+    // enabledModels 白名单：空=全部；全被滤光时回退全量，避免误配置把选择器清空。
+    const allowed = new Set(this.enabledModels?.() ?? [])
+    const kept = allowed.size === 0 ? selectable : selectable.filter((model) => allowed.has(model.code))
+    const finalList = kept.length ? kept : selectable
+    return finalList
       .map((model) => ({
         provider,
         id: model.code,
         name: labelledModelName(model, model.code),
-        inputModalities: ['text'],
+        // 实测：灵犀云端把所有图片统一交给服务端视觉（多为火山引擎）处理，与聊天模型无关，
+        // 所以图片输入对所有对话模型开放，宿主才会把像素交给灵犀而不是占位。
+        inputModalities: ['text', 'image'],
       }))
   }
 
@@ -556,7 +566,7 @@ export class MCloudAdapter extends LlmAdapter {
       provider,
       id: model,
       name: labelledModelName(entry, model),
-      inputModalities: ['text'],
+      inputModalities: ['text', 'image'],
       context: { contextWindow: contextWindowOf(entry) },
       ...supportsThinking ? { reasoning: REASONING_LEVELS } : {},
     }

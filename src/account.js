@@ -13,22 +13,40 @@
  */
 
 import { UpstreamError, fetchUserId, getAccountConfig, getAgentEntry, switchModel } from './wire.js'
+import { looksMultimodal, visionFieldSupported } from './vision.js'
+
+/** 取第一个正数：上游不同版本字段名不一，取不到就是 0。 */
+function firstPositive(values) {
+  for (const value of values) {
+    const number = Number(value)
+    if (Number.isFinite(number) && number > 0) return number
+  }
+  return 0
+}
+
+/** 是否支持图像输入（视觉）：字段特征 + 名称/代号特征 + 上游 ability 文案。 */
+function isVisionModel(item) {
+  if (!item || typeof item !== 'object') return false
+  if (visionFieldSupported(item)) return true
+  if (looksMultimodal(item.modelCode || item.modelType || item.code, item.description || item.name)) return true
+  return typeof item.ability === 'string' && looksMultimodal('', item.ability)
+}
 
 const CACHE_TTL_MS = 5 * 60 * 1000
 const CACHE_LIMIT = 200
 /** The account catalogue holds 28 models; only the whitelist of ~13 answers. */
 const FALLBACK_MODELS = [
   { code: 'blian_qwen38_max', name: 'Qwen3.8-Max', thinking: true },
-  { code: 'huoshan_deepseek_v4_1_flash', name: 'DeepSeek-V4.1-Flash', thinking: true },
+  { code: 'huoshan_deepseek_v4_1_flash', name: 'DeepSeek-V4.1-Flash', thinking: true, vision: true },
   { code: 'huoshan_glm_5_3', name: 'GLM-5.3', thinking: true },
   { code: 'blian_qwen38_flash', name: 'Qwen3.8-Flash', thinking: true },
   { code: 'blian_deepseek_v4_pro', name: 'DeepSeek-V4-Pro', thinking: true },
   { code: 'blian_deepseek_v4_flash', name: 'DeepSeek-V4-Flash', thinking: true },
-  { code: 'blian_qwen37_plus', name: 'Qwen3.7-Plus', thinking: true },
+  { code: 'blian_qwen37_plus', name: 'Qwen3.7-Plus', thinking: true, vision: true },
   { code: 'blian_qwen36_plus', name: 'Qwen3.6-Plus', thinking: true },
-  { code: 'blian_qwen35_plus', name: 'Qwen3.5-Plus', thinking: true },
-  { code: 'vlm_huoshan_2_0_lite_thinking_vision', name: '豆包-2.0-Lite', thinking: true },
-  { code: 'vlm_huoshan_2_0_mini_thinking_vision', name: '豆包-2.0-Mini', thinking: true },
+  { code: 'blian_qwen35_plus', name: 'Qwen3.5-Plus', thinking: true, vision: true },
+  { code: 'vlm_huoshan_2_0_lite_thinking_vision', name: '豆包-2.0-Lite', thinking: true, vision: true },
+  { code: 'vlm_huoshan_2_0_mini_thinking_vision', name: '豆包-2.0-Mini', thinking: true, vision: true },
   { code: 'moma_glm_5_2', name: 'GLM-5.2', thinking: true },
   { code: 'jiutian', name: '九天大模型', thinking: true },
 ]
@@ -122,15 +140,22 @@ export async function accountModels({ authorization, signal, fetchImpl = fetch }
     .map((item) => ({
       code: String(item.modelCode || item.modelType || item.code || '').trim(),
       name: String(item.description || item.name || '').trim(),
+      ability: String(item.ability || '').trim(),
       kind: 'chat',
       // Positive test, matching `thinkingCapable` in the adapter: a field the
       // account did not send means the model's capability is unproven, and an
       // unproven capability must not become a control that does nothing.
       thinking: item.enableSetThinking === true,
       search: item.enableNetworkSearch === true,
+      vision: isVisionModel(item),
       current: item.defaultMode === 1,
       // `maxInputLength` is a character ceiling on `dialogue`, not a token count.
       context: Number(item.maxInputLength) || 0,
+      // 输出上限上游未必提供，字段名也不统一，取第一个正数，取不到就是 0。
+      maxOutput: firstPositive([
+        item.maxOutputLength, item.maxOutputToken, item.maxOutput,
+        item.outputMaxLength, item.outputLength, item.maxTokens,
+      ]),
     }))
     .filter((model) => model.code)
 
