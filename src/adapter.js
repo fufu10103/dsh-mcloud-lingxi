@@ -25,10 +25,40 @@ import { LlmAdapter, LlmError, ToolCallId, attributionHeaders } from '@deepseek-
 
 import { accountModels, ensureActiveModel, ensureUserId, fallbackModels, observeActiveModel, resolveModelCode, runAccountExclusive } from './account.js'
 import { estimateTokens, OVER_LIMIT_CODE, parseFrame, readSse } from './protocol.js'
-import { buildDialogueText, buildHistoryText, buildPromptText } from './prompt.js'
+import { buildContinuationText, buildDialogueText, buildHistoryText, buildPromptText, currentTurnStartIndex, isContinuationTurn } from './prompt.js'
 import { createMarkerSplitter, extractToolCalls, looksLikeBrokenMarkup, renderToolManual, TOOL_CALL_REMINDER } from './tools.js'
 import { collectAttachment } from './upload.js'
 import { postChat, UpstreamError } from './wire.js'
+
+/**
+ * DSH session id (plus request purpose) → upstream 灵犀 `sessionId`.
+ *
+ * The gateway creates a brand-new cloud conversation whenever `sessionId` is
+ * empty, so without this map every model step (and every DSH turn) opened its
+ * own conversation in the user's cloud disk.
+ */
+const upstreamSessions = new Map()
+const UPSTREAM_SESSION_LIMIT = 500
+
+function recallUpstreamSession(key) {
+  if (!key) return undefined
+  const value = upstreamSessions.get(key)
+  if (value === undefined) return undefined
+  upstreamSessions.delete(key)
+  upstreamSessions.set(key, value)
+  return value
+}
+
+function rememberUpstreamSession(key, sessionId) {
+  if (!key || !sessionId) return
+  upstreamSessions.delete(key)
+  upstreamSessions.set(key, sessionId)
+  while (upstreamSessions.size > UPSTREAM_SESSION_LIMIT) {
+    const oldest = upstreamSessions.keys().next().value
+    if (oldest === undefined) break
+    upstreamSessions.delete(oldest)
+  }
+}
 
 /**
  * The reasoning levels this route offers, and what each one really does.
@@ -111,6 +141,12 @@ function normalizeUpstreamError(error) {
     return failure(error.message, 'UPSTREAM_ERROR', error.status >= 400 ? error.status : 502)
   }
   if (error?.name === 'AbortError') return failure('请求已取消', 'ABORTED')
+  // Network-level failures (DNS, reset, timeout) surface as a bare `fetch failed`.
+  // Classify them as TRANSPORT so the retry loop and the Host retry policy apply.
+  if (error?.name === 'TypeError'
+    || /fetch failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|socket hang up|other side closed|network error/i.test(String(error?.message ?? ''))) {
+    return failure(`连接移动云盘网关失败（网络波动）：${String(error?.message ?? error)}`, 'TRANSPORT', 502)
+  }
   return error instanceof Error ? error : failure(String(error), 'UNKNOWN')
 }
 
@@ -176,8 +212,10 @@ class TurnStream {
  * Kept separate from the adapter class so the queue, the retry loop and the
  * chunk translation can be read in one place.
  */
-async function* runTurn({ authorization, options, modelCode, thinking, modelInfo, resolveAttachment }) {
+async function* runTurn({ authorization, options, modelCode, thinking, modelInfo, resolveAttachment, localSessionId }) {
   const messages = options.messages ?? []
+  const sessionKey = localSessionId ? `${localSessionId}|${options.purpose ?? 'chat'}` : ''
+  let upstreamSessionId = recallUpstreamSession(sessionKey) ?? ''
   const tools = options.tools ?? []
   const toolManual = renderToolManual(tools)
   // The depth instruction is what makes the levels differ: the gateway has no
@@ -196,32 +234,51 @@ async function* runTurn({ authorization, options, modelCode, thinking, modelInfo
   for (let attempt = 0; ; attempt++) {
     if (options.signal?.aborted) throw failure('请求已取消', 'ABORTED')
 
-    const historyText = buildHistoryText(messages)
-    const dialogueText = buildDialogueText(messages, { budget })
+    const continuation = isContinuationTurn(messages)
+    // The upstream session keeps earlier turns, so history only travels when
+    // this is a brand-new cloud conversation (first call, or after a restart).
+    const historyText = upstreamSessionId ? '' : buildHistoryText(messages)
+    const dialogueText = (continuation ? buildContinuationText(messages, { budget }) : '')
+      || buildDialogueText(messages, { budget })
     // A reminder is appended to the prompt slot, never to `dialogue`: the
     // current turn must stay the model's own words, or the gateway's intent
     // router starts reading the plugin's instructions as a user request.
     const promptText = buildPromptText({ systemText, toolManual, historyText, reminderText })
 
-    const attachment = resolveAttachment
+    // Attach only on the user's own turn. On continuation steps the image is
+    // already part of the upstream conversation; re-attaching it would route
+    // the whole step to the gateway's visual pipeline (Volcano) and drop the
+    // selected model's reasoning and web search.
+    const attachment = !continuation && resolveAttachment
       ? await resolveAttachment({ authorization, options, signal: options.signal })
       : null
 
-    const userId = await ensureUserId({ authorization, signal: options.signal })
-    await runAccountExclusive(authorization, () =>
-      ensureActiveModel({ authorization, modelCode, thinking, signal: options.signal }))
-
-    const { response } = await postChat({
-      authorization,
-      userId,
-      dialogue: dialogueText,
-      prompt: promptText,
-      thinking,
-      // The app's own default is on, and a search citation costs nothing here.
-      webSearch: true,
-      attachment,
-      signal: options.signal,
-    })
+    let response
+    try {
+      const userId = await ensureUserId({ authorization, signal: options.signal })
+      await runAccountExclusive(authorization, () =>
+        ensureActiveModel({ authorization, modelCode, thinking, signal: options.signal }))
+      ;({ response } = await postChat({
+        authorization,
+        userId,
+        sessionId: upstreamSessionId,
+        dialogue: dialogueText,
+        prompt: promptText,
+        thinking,
+        // The app's own default is on, and a search citation costs nothing here.
+        webSearch: true,
+        attachment,
+        signal: options.signal,
+      }))
+    } catch (error) {
+      const normalized = normalizeUpstreamError(error)
+      // A gateway hiccup must not cost the user their question; retry briefly.
+      if (normalized.code === 'TRANSPORT' && attempt < 2 && !options.signal?.aborted) {
+        await sleep(800 * (attempt + 1))
+        continue
+      }
+      throw normalized
+    }
 
     const contentType = response.headers.get('content-type') ?? ''
     if (!response.ok || contentType.includes('application/json')) {
@@ -257,6 +314,12 @@ async function* runTurn({ authorization, options, modelCode, thinking, modelInfo
         streamCode = frame.code || ''
       }
       if (frame.model) stream.model = frame.model
+      // Continue the same cloud conversation on every later step of this DSH
+      // session; the first frame of a turn carries the id the gateway minted.
+      if (frame.sessionId) {
+        upstreamSessionId = String(frame.sessionId)
+        rememberUpstreamSession(sessionKey, upstreamSessionId)
+      }
       if (frame.ideaCard) ideaCard = true
       if (frame.outputCommand && frame.outputCommand !== '000') nonAnswerCommand = frame.outputCommand
       if (frame.reasoning && !streamError) stream.pushReasoning(frame.reasoning)
@@ -481,11 +544,15 @@ export const PROVIDER_ID = 'mcloud'
  * account reports, so the model picker offers only switchable models.
  */
 export class MCloudAdapter extends LlmAdapter {
-  constructor({ displayName, readCredential, attachments }) {
+  constructor({ displayName, readCredential, attachments, enabledModels, visionOf }) {
     super()
     this.displayName = displayName
     this.readCredential = readCredential
     this.attachments = attachments
+    // 模型选择器白名单：返回 string[]，空数组表示全部。
+    this.enabledModels = enabledModels
+    // 模态判定（代号/名称 → 是否视觉），由 Host 注入以共享同一套规则。
+    this.visionOf = visionOf
   }
 
   providerInfo(provider) {
@@ -509,13 +576,19 @@ export class MCloudAdapter extends LlmAdapter {
       models = fallbackModels()
     }
     if (!models.length) models = fallbackModels()
-    return models
-      .filter((model) => model.kind !== 'image' && model.kind !== 'video')
+    const selectable = models.filter((model) => model.kind !== 'image' && model.kind !== 'video')
+    // enabledModels 白名单：空=全部；全被滤光时回退全量，避免误配置把选择器清空。
+    const allowed = new Set(this.enabledModels?.() ?? [])
+    const kept = allowed.size === 0 ? selectable : selectable.filter((model) => allowed.has(model.code))
+    const finalList = kept.length ? kept : selectable
+    return finalList
       .map((model) => ({
         provider,
         id: model.code,
         name: labelledModelName(model, model.code),
-        inputModalities: ['text'],
+        // Only models the upstream catalogue marks as native-multimodal declare
+        // image input (review: don't widen this past the account metadata).
+        inputModalities: (model.vision || this.visionOf?.(model.code, model.name)) ? ['text', 'image'] : ['text'],
       }))
   }
 
@@ -556,7 +629,7 @@ export class MCloudAdapter extends LlmAdapter {
       provider,
       id: model,
       name: labelledModelName(entry, model),
-      inputModalities: ['text'],
+      inputModalities: (entry?.vision || this.visionOf?.(model, entry?.name)) ? ['text', 'image'] : ['text'],
       context: { contextWindow: contextWindowOf(entry) },
       ...supportsThinking ? { reasoning: REASONING_LEVELS } : {},
     }
@@ -586,6 +659,7 @@ export class MCloudAdapter extends LlmAdapter {
       yield* runTurn({
         authorization,
         options,
+        localSessionId: options.sessionId,
         modelCode,
         thinking,
         modelInfo,
@@ -596,6 +670,7 @@ export class MCloudAdapter extends LlmAdapter {
               content: currentTurnContent(turnOptions.messages),
               signal,
               readImage: (ref, readSignal) => this.attachments.readImageRequest(ref, imageTarget(ref), readSignal),
+              fileHostPath: (ref) => this.attachments.fileHostPath?.(ref),
             })
           : undefined,
       })
@@ -605,20 +680,42 @@ export class MCloudAdapter extends LlmAdapter {
   }
 }
 
-/** The image dimensions and byte target this route asks the attachment seam for. */
+/**
+ * The request-image target this route asks the attachment seam for.
+ *
+ * DSH 0.2.x uses `maxImageBytes` (hard byte limit) plus `imageTargetBytes`
+ * (preferred size); older hosts used `maxBytes`. Send all of them so either
+ * host resolves the target instead of seeing an undefined byte budget.
+ */
 function imageTarget(ref) {
-  return { width: ref.width, height: ref.height, maxBytes: ref.bytes }
+  const bytes = Number(ref?.bytes) || 0
+  const maxImageBytes = Math.max(bytes, 1024 * 1024)
+  return {
+    width: Number(ref?.width) || 0,
+    height: Number(ref?.height) || 0,
+    maxImageBytes,
+    imageTargetBytes: bytes > 0 ? Math.min(bytes, maxImageBytes) : maxImageBytes,
+    // Legacy field for older Host versions.
+    maxBytes: maxImageBytes,
+  }
 }
 
 /** The blocks of the current turn, which are the only ones carrying attachments. */
 function currentTurnContent(messages) {
   const list = Array.isArray(messages) ? messages : []
-  const lastUserId = list.findLastIndex((message) => message?.role === 'user')
-  const slice = lastUserId < 0 ? list : list.slice(lastUserId)
+  // DSH 0.3 appends `<system-reminder>` as user-role messages; start from the
+  // real user turn so the image/file blocks travelling beside it are picked up.
+  const start = currentTurnStartIndex(list)
+  const slice = start < 0 ? list : list.slice(start)
   const content = []
   for (const message of slice) {
     if (message?.role !== 'user') continue
     for (const block of Array.isArray(message.content) ? message.content : []) content.push(block)
   }
+  // Attachments are per-request. Never re-attach an image from an earlier
+  // turn: the gateway routes any request carrying an image to its Volcano
+  // vision pipeline, which then answers the whole turn from the picture and
+  // loses the selected model's reasoning and web search. History keeps a
+  // `[图片]` placeholder instead, and the earlier answer stays as context.
   return content
 }

@@ -12,7 +12,7 @@ import { createServer } from 'node:http'
 import { test } from 'node:test'
 
 import { normalizeCredential, isExpired, maskPhone } from '../src/credential.js'
-import { buildDialogueText, buildHistoryText, buildPromptText } from '../src/prompt.js'
+import { buildContinuationText, buildDialogueText, buildHistoryText, buildPromptText } from '../src/prompt.js'
 import { estimateTokens, parseFrame, readSse } from '../src/protocol.js'
 import { createMarkerSplitter, extractToolCalls, renderToolManual } from '../src/tools.js'
 
@@ -109,9 +109,10 @@ test('an oversized dialogue is trimmed to its budget', () => {
   assert.ok(dialogue.length <= 900, `dialogue should be trimmed, got ${dialogue.length}`)
 })
 
-test('a trailing tool result asks the model to continue', () => {
+test('a trailing tool result becomes a continuation, not the user turn', () => {
   const messages = [
     userMessage('查一下'),
+    assistantMessage('好的'),
     {
       id: 'm3',
       role: 'tool',
@@ -120,7 +121,11 @@ test('a trailing tool result asks the model to continue', () => {
       content: [{ type: 'text', text: '结果在这里' }],
     },
   ]
-  assert.match(buildDialogueText(messages), /请根据上面的工具结果继续/)
+  const continuation = buildContinuationText(messages)
+  assert.match(continuation, /结果在这里/)
+  assert.match(continuation, /请根据上面的工具结果继续/)
+  // The user's own turn must not carry the tool hint any more.
+  assert.doesNotMatch(buildDialogueText(messages), /请根据上面的工具结果继续/)
 })
 
 test('the prompt joins system text, manual and history', () => {

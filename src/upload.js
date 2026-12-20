@@ -155,7 +155,7 @@ export async function uploadToCloud({
  * @param options the credential and the turn's content blocks.
  * @returns the attachment object, or `null` when the turn carries none.
  */
-export async function collectAttachment({ authorization, content, signal, fetchImpl = fetch, readImage }) {
+export async function collectAttachment({ authorization, content, signal, fetchImpl = fetch, readImage, fileHostPath }) {
   const fileList = []
   const kinds = new Set()
   const seen = new Set()
@@ -181,7 +181,8 @@ export async function collectAttachment({ authorization, content, signal, fetchI
       continue
     }
     if (block?.type === 'file' && block.attachment) {
-      const bytes = await readFileBytes(block.attachment, signal)
+      const hostPath = typeof fileHostPath === 'function' ? fileHostPath(block.attachment) : undefined
+      const bytes = await readFileBytes(block.attachment, signal, hostPath)
       const uploaded = await uploadToCloud({
         authorization,
         data: bytes,
@@ -199,8 +200,10 @@ export async function collectAttachment({ authorization, content, signal, fetchI
 }
 
 /** Read one file attachment's bytes through the attachment seam. */
-export async function readFileBytes(attachment, _signal) {
-  const path = attachment?.path
+export async function readFileBytes(attachment, _signal, hostPath = '') {
+  // 新宿主只给 FileAttachmentRef（attachmentId/name/bytes），没有 path；host 路径
+  // 必须由 attachments.fileHostPath() 解析。旧宿主仍保留 attachment.path 兜底。
+  const path = hostPath || attachment?.path
   if (!path) throw new Error('文件附件没有可用路径')
   const { readFile } = await import('node:fs/promises')
   return readFile(path)

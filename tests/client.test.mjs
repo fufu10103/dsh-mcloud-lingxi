@@ -140,6 +140,9 @@ test('the card registers a section and its icon under one id', () => {
   }
   module.apply(ctx)
   const ids = registrations.map((entry) => entry.options.id)
-  assert.equal(ids.length, 2, 'a section and its icon should register')
-  assert.equal(new Set(ids).size, 1, 'the section and its icon must share one id')
+  // settings.section + settings.section.icon share one id; the two composer
+  // docks (left slot + dock slot) add their own ids.
+  assert.equal(ids.length, 4, 'settings section/icon plus two composer docks should register')
+  assert.equal(ids.filter((id) => id === ids[0]).length, 2, 'the section and its icon must share one id')
+  assert.equal(new Set(ids).size, 3, 'composer docks use their own ids')
 })

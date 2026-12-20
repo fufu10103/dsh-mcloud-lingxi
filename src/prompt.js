@@ -21,6 +21,13 @@ export const HISTORY_OMITTED_MARK = '…[更早的历史已省略]…'
 const MESSAGE_SEPARATOR = '\n\n'
 const TRUNCATION_MARK = '\n…[内容已截断]…\n'
 
+/** Drop DSH-injected `<system-reminder>…</system-reminder>` spans from text. */
+export function stripSystemReminders(text) {
+  return String(text ?? '')
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, '')
+    .trim()
+}
+
 /**
  * Render one content block list as plain text.
  *
@@ -33,17 +40,26 @@ const TRUNCATION_MARK = '\n…[内容已截断]…\n'
  */
 export function contentToText(content) {
   if (content == null) return ''
-  if (typeof content === 'string') return content
+  if (typeof content === 'string') return stripSystemReminders(content)
   if (!Array.isArray(content)) return String(content)
   const parts = []
   for (const block of content) {
     if (!block || typeof block !== 'object') continue
-    if (block.type === 'text' && typeof block.text === 'string') parts.push(block.text)
+    if (block.type === 'text' && typeof block.text === 'string') {
+      const cleaned = stripSystemReminders(block.text)
+      if (cleaned) parts.push(cleaned)
+    }
     else if (block.type === 'reasoning') continue
     else if (block.type === 'image') parts.push('[图片]')
     else if (block.type === 'file') parts.push(`[文件 ${block.attachment?.name || '未命名'}]`)
     else if (block.type === 'tool-call') {
-      parts.push(`【工具调用 name=${block.name}】${block.arguments || '{}'}`)
+      // 历史里必须用「规范格式」写回工具调用：模型会照抄它看到的格式，而解析器
+      // 只认 <tool_call>。写成【工具调用 name=…】会让模型学错格式、把调用当正文
+      // 输出（README「输出问题」）。arguments 可能是 JSON 字符串或对象，两种都接。
+      const args = typeof block.arguments === 'string'
+        ? block.arguments
+        : JSON.stringify(block.arguments ?? {})
+      parts.push(`<tool_call>{"name":${JSON.stringify(block.name)},"arguments":${args || '{}'}}</tool_call>`)
     }
   }
   return parts.join('\n')
@@ -107,6 +123,49 @@ function renderedMessages(messages) {
 }
 
 /**
+ * Whether one message carries real user content: text after reminders, or an
+ * image/file attachment we still need to upload.
+ *
+ * DSH 0.3 injects `<system-reminder>` spans as user-role messages, so "the last
+ * user message" is not necessarily the user's own turn.
+ */
+function hasRealUserContent(message) {
+  const content = message?.content
+  if (typeof content === 'string') return stripSystemReminders(content).length > 0
+  if (!Array.isArray(content)) return false
+  return content.some((block) => {
+    if (!block || typeof block !== 'object') return false
+    if (block.type === 'image' || block.type === 'file') return Boolean(block.attachment)
+    if (block.type === 'text') return stripSystemReminders(block.text).length > 0
+    return false
+  })
+}
+
+/** Index of the user message that starts the current turn (skips reminder-only ones). */
+export function currentTurnStartIndex(messages) {
+  const list = Array.isArray(messages) ? messages : []
+  for (let index = list.length - 1; index >= 0; index--) {
+    const message = list[index]
+    if (message?.role !== 'user') continue
+    if (hasRealUserContent(message)) return index
+  }
+  return -1
+}
+
+/** Render non-system messages together with their original indices. */
+function renderedWithIndex(messages) {
+  const list = Array.isArray(messages) ? messages : []
+  const out = []
+  for (let index = 0; index < list.length; index++) {
+    const message = list[index]
+    if (!message || !message.role || message.role === 'system') continue
+    const text = renderMessage(message)
+    if (text) out.push({ index, text })
+  }
+  return out
+}
+
+/**
  * Build the earlier-turn history text for the `prompt` slot.
  *
  * @param messages the full conversation, oldest first.
@@ -114,14 +173,9 @@ function renderedMessages(messages) {
  * @returns the history text, marker-prefixed when trimmed.
  */
 export function buildHistoryText(messages, { budget = HISTORY_BUDGET } = {}) {
-  const rendered = renderedMessages(messages)
-  const lastUserId = (Array.isArray(messages) ? messages : []).findLastIndex(
-    (message) => message?.role === 'user' && message.role !== 'system',
-  )
-  // Everything before the current turn is history; the current turn starts at
-  // the last user message.
-  const cutoff = lastUserId < 0 ? rendered.length : Math.max(0, lastUserId)
-  const history = rendered.slice(0, cutoff)
+  const entries = renderedWithIndex(messages)
+  const start = currentTurnStartIndex(messages)
+  const history = start < 0 ? [] : entries.filter((entry) => entry.index < start).map((entry) => entry.text)
   if (!history.length) return ''
   const joined = history.join(MESSAGE_SEPARATOR)
   const limit = Math.max(1, Number(budget) || HISTORY_BUDGET)
@@ -131,10 +185,23 @@ export function buildHistoryText(messages, { budget = HISTORY_BUDGET } = {}) {
   return `${HISTORY_OMITTED_MARK}${MESSAGE_SEPARATOR}${history.join(MESSAGE_SEPARATOR).slice(-available)}`
 }
 
+/** Whether this model call continues a turn that already has an assistant reply. */
+export function isContinuationTurn(messages) {
+  const list = Array.isArray(messages) ? messages : []
+  const start = currentTurnStartIndex(list)
+  if (start < 0) return false
+  for (let index = start + 1; index < list.length; index++) {
+    if (list[index]?.role === 'assistant') return true
+  }
+  return false
+}
+
 /**
- * Build the current turn for the `dialogue` slot: from the last user message
- * to the end, which is what the server length-checks and what its intent router
- * reads.
+ * Build the current turn for the `dialogue` slot.
+ *
+ * Only the user's own words belong here. Assistant replies and tool results
+ * must not be folded into `dialogue`: the gateway shows `dialogue` as the user
+ * message, so re-sending them made every step look like one huge user turn.
  *
  * @param messages the full conversation, oldest first.
  * @param options dialogue budget in characters.
@@ -142,15 +209,53 @@ export function buildHistoryText(messages, { budget = HISTORY_BUDGET } = {}) {
  */
 export function buildDialogueText(messages, { budget = 20_000 } = {}) {
   const list = Array.isArray(messages) ? messages : []
-  const lastUserId = list.findLastIndex((message) => message?.role === 'user')
-  const slice = lastUserId < 0 ? list : list.slice(lastUserId)
-  const rendered = renderedMessages(slice)
-  // A trailing tool result with no closing user text would be read as an
-  // unfinished request; name the ask explicitly so the model continues.
-  const last = list.at(-1)
-  if (last && last.role === 'tool') rendered.push('用户：请根据上面的工具结果继续。')
-  if (!rendered.length) return ''
-  return fit(rendered, Math.max(1, Number(budget) || 20_000)).join(MESSAGE_SEPARATOR)
+  const start = currentTurnStartIndex(list)
+  if (start < 0) return ''
+  const entries = []
+  for (let index = start; index < list.length; index++) {
+    const message = list[index]
+    if (message?.role !== 'user' || !hasRealUserContent(message)) continue
+    const text = renderMessage(message)
+    if (text) entries.push(text)
+  }
+  if (!entries.length) {
+    // A reminder-only turn still needs an ask; fall back to the latest prose.
+    const rendered = renderedWithIndex(messages)
+    const last = rendered.at(-1)
+    if (last) entries.push(last.text)
+  }
+  if (!entries.length) return ''
+  return fit(entries, Math.max(1, Number(budget) || 20_000)).join(MESSAGE_SEPARATOR)
+}
+
+/**
+ * Build the `dialogue` for a continuation step: only the tool results that
+ * arrived after the previous assistant reply, plus a short continue hint.
+ * The upstream session already holds the question and earlier steps, so
+ * nothing else needs re-sending.
+ *
+ * @param messages the full conversation, oldest first.
+ * @param options dialogue budget in characters.
+ * @returns the continuation text, or an empty string when there is no new result.
+ */
+export function buildContinuationText(messages, { budget = 20_000 } = {}) {
+  const list = Array.isArray(messages) ? messages : []
+  const start = currentTurnStartIndex(list)
+  if (start < 0) return ''
+  let lastAssistant = -1
+  for (let index = list.length - 1; index > start; index--) {
+    if (list[index]?.role === 'assistant') { lastAssistant = index; break }
+  }
+  if (lastAssistant < 0) return ''
+  const entries = []
+  for (let index = lastAssistant + 1; index < list.length; index++) {
+    if (list[index]?.role !== 'tool') continue
+    const text = renderMessage(list[index])
+    if (text) entries.push(text)
+  }
+  if (!entries.length) return ''
+  entries.push('用户：请根据上面的工具结果继续。')
+  return fit(entries, Math.max(1, Number(budget) || 20_000)).join(MESSAGE_SEPARATOR)
 }
 
 /**
