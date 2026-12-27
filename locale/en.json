@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "China Mobile Cloud Lingxi",
-    "description": "Brings China Mobile Cloud's Lingxi assistant into DeepSeek Harness. Sign in by phone number or paste a Basic token, then use Lingxi's Qwen, DeepSeek, GLM, Doubao and Jiutian models directly from the model picker. Streams output, offers five thinking levels, searches the web, calls tools, and answers questions about screenshots and documents.",
+    "description": "Brings China Mobile Cloud's Lingxi AI and personal Cloud Drive into DeepSeek Harness. Sign in once by phone number or Basic token to use Lingxi models in the picker, open the sidebar visual Cloud Drive browser, and let any model browse, search, download, upload, organize, share, and restore recycle-bin items with read-only protection and /mcloud-ls.",
     "detail": "docs/DETAIL.md"
   },
   "provider": {

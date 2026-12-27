@@ -37,7 +37,7 @@
 
 | 变量 | 用途 |
 |---|---|
-| `MCLOUD_AI_BASE` 等 4 个 | 覆盖网关地址（灰度环境用），默认值是官方域名 |
+| `MCLOUD_AI_BASE` 等 5 个 | 覆盖网关地址（灰度环境用），默认值是官方域名 |
 | `MCLOUD_SOURCE_CHANNEL` / `MCLOUD_H5_VERSION` | 请求头里的渠道号和前端版本 |
 | `MCLOUD_DISABLE_CDP` | 禁用浏览器登录 |
 | `MCLOUD_BROWSER_EXE` | 指定浏览器路径 |
@@ -60,7 +60,8 @@
 超出本地回环的通信只有两类：
 
 - **`https://ai.yun.139.com` / `user-njs.yun.139.com` / `ypqy.mcloud.139.com`** — 云盘的对话、账号、额度接口。这是插件的功能本身。
-- **`https://personal-kd-njs.yun.139.com`** — 上传附件到**你自己的**云盘目录 `AI空间/AI助手/对话文件`，因为上游只认云盘 fileId。
+- **`https://personal-kd-njs.yun.139.com`** — 对话附件上传以及个人云盘文件浏览、读写、整理与回收站还原（仅访问你自己的账号）。
+- **`https://yun.139.com`** — 个人云盘分享外链创建、列表查询与取消分享（仅访问你自己的账号）。
 
 没有遥测、没有统计、没有第三方域名。
 

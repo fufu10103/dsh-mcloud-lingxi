@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0
+
+### 新增
+- **移动云盘个人云客户端（`src/drive.js`）**：复用现有 Basic 令牌与 `Mcloud-Sign` 签名，支持空间配额查询、目录列表与路径解析、有界递归搜索、临时下载直链、文本直读、下载到本地、本地文件/缓冲区上传（SHA-256 秒传与 100 MB 分片）、新建文件夹、重命名、移动、复制、移入回收站、回收站列表与还原（不提供永久删除），以及分享外链创建、列表查询（发出/收到）与取消分享。
+- **5 个 Agent 工具（`src/drive-tools.js`）**：注册 `mcloud_drive_browse`（含 `trash_list`）、`mcloud_drive_read`、`mcloud_drive_upload`、`mcloud_drive_manage`（含 `restore`）与 `mcloud_drive_share` 到 `ctx.tools`，所有模型均可直接调用移动云盘。
+- **可视化云盘浏览面板（`client.js` + `index.js`）**：在 DSH 左侧栏注册「移动云盘」独立面板，支持容量进度条、文件浏览与面包屑导航、递归搜索、浏览器直传文件、获取直链下载、新建文件夹、重命名、移入回收站、回收站还原，以及创建/复制/取消分享链接；新增 `/api/mcloud-lingxi/drive/{quota,list,search,link,trash,shares,action,upload}` 认证接口。
+- **`/mcloud-ls` 斜杠命令**：支持 `/mcloud-ls`（根目录 + 空间配额）、`/mcloud-ls /路径`、`/mcloud-ls quota`、`/mcloud-ls trash` 与 `/mcloud-ls shares`。
+- **设置页「云盘」页签**：支持随时开关移动云盘 Agent 工具（动态挂载/卸载）、开启只读保护模式（`enableDriveTools` / `driveReadOnly` 持久化到偏好文件），并可一键跳转打开云盘浏览面板。
+
 ## 0.2.0
 
 ### 修复

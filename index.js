@@ -26,6 +26,25 @@ import { readTokenBenefit } from './src/wire.js'
 import { createCreditReader } from './src/credits.js'
 import { readPrefs, writePrefs } from './src/prefs.js'
 import { looksMultimodal } from './src/vision.js'
+import {
+  cancelShareLinks,
+  copyDriveItems,
+  createDriveFolder,
+  createShareLink,
+  formatBytes,
+  getDiskQuota,
+  getDownloadUrl,
+  listDrive,
+  listRecycleBin,
+  listShareLinks,
+  moveDriveItems,
+  renameDriveItem,
+  restoreRecycleBinItems,
+  searchDrive,
+  trashDriveItems,
+  uploadDriveBuffer,
+} from './src/drive.js'
+import { createDriveTools } from './src/drive-tools.js'
 
 /** 额度读取缓存（60s TTL + 单飞），进程内共享。 */
 const creditReader = createCreditReader({ ttlMs: 60_000 })
@@ -61,6 +80,10 @@ export const Config = z.object({
   modelRatios: z.dict(z.number()).default({}),
   /** 额外标记为多模态的模型 id（上游没给视觉字段时用来纠正）。 */
   visionModels: z.array(z.string()).default([]),
+  /** 是否注册移动云盘 Agent 工具（mcloud_drive_*）。 */
+  enableDriveTools: z.boolean().default(true),
+  /** 移动云盘只读保护模式（禁止上传/新建/改名/移动/复制/移入回收站）。 */
+  driveReadOnly: z.boolean().default(false),
 })
 
 /**
@@ -85,6 +108,18 @@ const STATUS_ROUTE = '/api/mcloud-lingxi/status'
 const DOCK_ROUTE = '/api/mcloud-lingxi/dock'
 /** 模型选择器白名单读写。 */
 const ENABLED_MODELS_ROUTE = '/api/mcloud-lingxi/enabled-models'
+/** 移动云盘工具开关与只读保护读写。 */
+const DRIVE_ROUTE = '/api/mcloud-lingxi/drive'
+/** 移动云盘面板浏览与操作路由。 */
+const DRIVE_QUOTA_ROUTE = '/api/mcloud-lingxi/drive/quota'
+const DRIVE_LIST_ROUTE = '/api/mcloud-lingxi/drive/list'
+const DRIVE_SEARCH_ROUTE = '/api/mcloud-lingxi/drive/search'
+const DRIVE_LINK_ROUTE = '/api/mcloud-lingxi/drive/link'
+const DRIVE_TRASH_ROUTE = '/api/mcloud-lingxi/drive/trash'
+const DRIVE_SHARES_ROUTE = '/api/mcloud-lingxi/drive/shares'
+const DRIVE_ACTION_ROUTE = '/api/mcloud-lingxi/drive/action'
+const DRIVE_UPLOAD_ROUTE = '/api/mcloud-lingxi/drive/upload'
+const MAX_BROWSER_UPLOAD_BYTES = 32 * 1024 * 1024
 
 /** Everything the page needs to render the sign-in state. */
 const SIGN_IN_IDLE = Object.freeze({ phase: 'idle', account: '', reason: '' })
@@ -147,6 +182,14 @@ function dockStateOf(config) {
   const credits = typeof prefs.showCreditDock === 'boolean' ? prefs.showCreditDock : config?.showCreditDock !== false
   const modelDetail = typeof prefs.showModelDetail === 'boolean' ? prefs.showModelDetail : config?.showModelDetail !== false
   return { credits, modelDetail }
+}
+
+/** 有效移动云盘工具策略：偏好文件优先，缺省回落 Config。 */
+function driveStateOf(config) {
+  const prefs = readPrefs()
+  const enabled = typeof prefs.enableDriveTools === 'boolean' ? prefs.enableDriveTools : config?.enableDriveTools !== false
+  const readOnly = typeof prefs.driveReadOnly === 'boolean' ? prefs.driveReadOnly : config?.driveReadOnly === true
+  return { enabled, readOnly }
 }
 
 /** 有效的可选模型白名单：偏好优先，缺省回落 Config；空数组=全部。 */
@@ -234,6 +277,7 @@ async function readJsonBody(request) {
  */
 async function buildStatus(ctx, config, { force = false } = {}) {
   const dock = dockStateOf(config)
+  const drive = driveStateOf(config)
   const writable = true
   try {
     const credential = await readCredentialOf(ctx, config)
@@ -262,6 +306,7 @@ async function buildStatus(ctx, config, { force = false } = {}) {
       accounts: [entry],
       models: modelEntriesOf(models, config),
       dock,
+      drive,
       writable,
     }
   } catch (error) {
@@ -271,6 +316,7 @@ async function buildStatus(ctx, config, { force = false } = {}) {
       accounts: [],
       models: [],
       dock,
+      drive,
       writable,
     }
   }
@@ -322,6 +368,46 @@ export function apply(ctx, config) {
   // The registration disposes with this fiber, so no extra effect is needed: a
   // credential change does not alter the route, only what the route reads.
   ctx.llm.registerAdapter([PROVIDER_ID], adapter)
+
+  // 移动云盘 Agent 工具：可随时在设置页开启/关闭，注册器动态挂载与卸载。
+  const driveToolDefinitions = createDriveTools({
+    readAuthorization: async () => (await readCredentialOf(ctx, config)).authorization,
+    getPolicy: () => driveStateOf(config),
+  })
+  let activeToolsService = null
+  let registeredDriveDisposers = []
+  const disposeDriveTools = () => {
+    const disposers = registeredDriveDisposers
+    registeredDriveDisposers = []
+    for (const dispose of disposers) {
+      try { dispose() } catch { /* 卸载阶段静默清理 */ }
+    }
+  }
+  const syncDriveTools = () => {
+    if (!activeToolsService || typeof activeToolsService.register !== 'function') return
+    const shouldEnable = driveStateOf(config).enabled
+    if (!shouldEnable) {
+      disposeDriveTools()
+      return
+    }
+    if (registeredDriveDisposers.length > 0) return
+    for (const tool of driveToolDefinitions) {
+      const dispose = activeToolsService.register(tool)
+      if (typeof dispose === 'function') registeredDriveDisposers.push(dispose)
+    }
+  }
+
+  ctx.inject(['tools'], (toolable) => {
+    if (typeof toolable.tools?.register !== 'function') return
+    toolable.effect(() => {
+      activeToolsService = toolable.tools
+      syncDriveTools()
+      return () => {
+        disposeDriveTools()
+        if (activeToolsService === toolable.tools) activeToolsService = null
+      }
+    })
+  })
 
   // Joining the configurable-provider directory is what gives this route a row
   // in the Models page: the row renders the standard API-key field, and that
@@ -495,6 +581,299 @@ export function apply(ctx, config) {
         return jsonResponse(200, { enabledModels: body.enabledModels, writable: true })
       },
     }))
+
+    connected.effect(() => registry.register({
+      path: DRIVE_ROUTE,
+      methods: ['GET', 'POST'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        if (request.method === 'GET') {
+          return jsonResponse(200, { drive: driveStateOf(config), writable: true })
+        }
+        if (request.method !== 'POST') return jsonResponse(405, { error: 'method not allowed' })
+        const body = await readJsonBody(request)
+        const patch = {}
+        if (typeof body.enabled === 'boolean') patch.enableDriveTools = body.enabled
+        if (typeof body.readOnly === 'boolean') patch.driveReadOnly = body.readOnly
+        if (!Object.keys(patch).length) return jsonResponse(400, { error: 'expected {enabled?, readOnly?}' })
+        if (!saveWritablePrefs(patch)) return jsonResponse(403, { error: 'drive-not-writable' })
+        syncDriveTools()
+        return jsonResponse(200, { drive: driveStateOf(config), writable: true })
+      },
+    }))
+
+    const driveErrorResponse = (error) => {
+      const code = String(error?.code ?? '')
+      const status = code === 'MISSING_CREDENTIAL' || code === 'INVALID_CREDENTIAL' || code === 'AUTH'
+        ? 401
+        : Number.isInteger(error?.status) && error.status >= 400 && error.status < 600
+          ? error.status
+          : 400
+      return jsonResponse(status, { error: String(error?.message ?? error), ...(code ? { code } : {}) })
+    }
+
+    const assertPanelWritable = () => {
+      if (driveStateOf(config).readOnly) {
+        throw Object.assign(new Error('移动云盘当前处于只读保护模式，请在「设置 → 移动云盘 → 云盘」关闭只读保护后再执行写入操作'), { status: 403, code: 'DRIVE_READ_ONLY' })
+      }
+    }
+
+    connected.effect(() => registry.register({
+      path: DRIVE_QUOTA_ROUTE,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async () => {
+        try {
+          const credential = await readCredentialOf(ctx, config)
+          const quota = await getDiskQuota({ authorization: credential.authorization })
+          return jsonResponse(200, { quota, drive: driveStateOf(config) })
+        } catch (error) {
+          return driveErrorResponse(error)
+        }
+      },
+    }))
+
+    connected.effect(() => registry.register({
+      path: DRIVE_LIST_ROUTE,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        try {
+          const credential = await readCredentialOf(ctx, config)
+          const params = new URL(request.url, 'http://localhost').searchParams
+          const data = await listDrive({
+            authorization: credential.authorization,
+            path: params.get('path') || undefined,
+            fileId: params.get('fileId') || undefined,
+            pageCursor: params.get('cursor') || '',
+            pageSize: Number(params.get('pageSize')) || 100,
+            orderBy: params.get('orderBy') || 'updated_at',
+            orderDirection: params.get('orderDirection') || 'DESC',
+          })
+          return jsonResponse(200, data)
+        } catch (error) {
+          return driveErrorResponse(error)
+        }
+      },
+    }))
+
+    connected.effect(() => registry.register({
+      path: DRIVE_SEARCH_ROUTE,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        try {
+          const credential = await readCredentialOf(ctx, config)
+          const params = new URL(request.url, 'http://localhost').searchParams
+          const data = await searchDrive({
+            authorization: credential.authorization,
+            query: params.get('q') || '',
+            path: params.get('path') || '/',
+            fileId: params.get('fileId') || undefined,
+            maxDepth: Number(params.get('maxDepth')) || 4,
+            maxResults: Number(params.get('maxResults')) || 60,
+          })
+          return jsonResponse(200, data)
+        } catch (error) {
+          return driveErrorResponse(error)
+        }
+      },
+    }))
+
+    connected.effect(() => registry.register({
+      path: DRIVE_LINK_ROUTE,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        try {
+          const credential = await readCredentialOf(ctx, config)
+          const params = new URL(request.url, 'http://localhost').searchParams
+          const data = await getDownloadUrl({
+            authorization: credential.authorization,
+            fileId: params.get('fileId') || undefined,
+            path: params.get('path') || undefined,
+          })
+          return jsonResponse(200, data)
+        } catch (error) {
+          return driveErrorResponse(error)
+        }
+      },
+    }))
+
+    connected.effect(() => registry.register({
+      path: DRIVE_TRASH_ROUTE,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        try {
+          const credential = await readCredentialOf(ctx, config)
+          const params = new URL(request.url, 'http://localhost').searchParams
+          const data = await listRecycleBin({
+            authorization: credential.authorization,
+            pageCursor: params.get('cursor') || '',
+            pageSize: Number(params.get('pageSize')) || 100,
+          })
+          return jsonResponse(200, data)
+        } catch (error) {
+          return driveErrorResponse(error)
+        }
+      },
+    }))
+
+    connected.effect(() => registry.register({
+      path: DRIVE_SHARES_ROUTE,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        try {
+          const credential = await readCredentialOf(ctx, config)
+          const params = new URL(request.url, 'http://localhost').searchParams
+          const data = await listShareLinks({
+            authorization: credential.authorization,
+            kind: params.get('kind') === 'received' ? 'received' : 'sent',
+            start: Number(params.get('start')) || 1,
+            end: Number(params.get('end')) || 100,
+          })
+          return jsonResponse(200, data)
+        } catch (error) {
+          return driveErrorResponse(error)
+        }
+      },
+    }))
+
+    connected.effect(() => registry.register({
+      path: DRIVE_ACTION_ROUTE,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        try {
+          assertPanelWritable()
+          const credential = await readCredentialOf(ctx, config)
+          const body = await readJsonBody(request)
+          const op = String(body?.op ?? '').trim()
+          const authorization = credential.authorization
+          if (op === 'mkdir') {
+            return jsonResponse(200, await createDriveFolder({
+              authorization,
+              name: body.name,
+              parentPath: body.parentPath,
+              parentFileId: body.parentFileId,
+              renameMode: body.renameMode,
+            }))
+          }
+          if (op === 'rename') {
+            return jsonResponse(200, await renameDriveItem({
+              authorization,
+              fileId: body.fileId,
+              path: body.path,
+              newName: body.name,
+            }))
+          }
+          if (op === 'move') {
+            return jsonResponse(200, await moveDriveItems({
+              authorization,
+              fileIds: body.fileIds,
+              paths: body.paths,
+              toParentFileId: body.toParentFileId,
+              toParentPath: body.toParentPath,
+            }))
+          }
+          if (op === 'copy') {
+            return jsonResponse(200, await copyDriveItems({
+              authorization,
+              fileIds: body.fileIds,
+              paths: body.paths,
+              toParentFileId: body.toParentFileId,
+              toParentPath: body.toParentPath,
+            }))
+          }
+          if (op === 'trash') {
+            return jsonResponse(200, await trashDriveItems({
+              authorization,
+              fileIds: body.fileIds,
+              paths: body.paths,
+            }))
+          }
+          if (op === 'restore') {
+            return jsonResponse(200, await restoreRecycleBinItems({
+              authorization,
+              fileIds: body.fileIds,
+            }))
+          }
+          if (op === 'share_create') {
+            return jsonResponse(200, await createShareLink({
+              authorization,
+              paths: body.paths,
+              fileIds: body.fileIds,
+              folderIds: body.folderIds,
+              name: body.name,
+              encrypted: body.encrypted === true,
+              expiresDays: body.expiresDays ?? 0,
+            }))
+          }
+          if (op === 'share_cancel') {
+            return jsonResponse(200, await cancelShareLinks({
+              authorization,
+              linkIds: body.linkIds,
+            }))
+          }
+          return jsonResponse(400, { error: `不支持的云盘操作：${op}` })
+        } catch (error) {
+          return driveErrorResponse(error)
+        }
+      },
+    }))
+
+    connected.effect(() => registry.register({
+      path: DRIVE_UPLOAD_ROUTE,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        try {
+          assertPanelWritable()
+          const credential = await readCredentialOf(ctx, config)
+          const contentType = String(request.headers?.get?.('content-type') || '').toLowerCase()
+          let data
+          let fileName = ''
+          let parentFileId = ''
+          let remoteDir = '/'
+          let renameMode = 'auto_rename'
+          if (contentType.includes('application/json')) {
+            const body = await readJsonBody(request)
+            fileName = String(body.fileName ?? '').trim()
+            parentFileId = String(body.parentFileId ?? '').trim()
+            remoteDir = String(body.remoteDir ?? '/').trim() || '/'
+            renameMode = String(body.renameMode ?? 'auto_rename').trim() || 'auto_rename'
+            data = Buffer.from(String(body.base64 ?? ''), 'base64')
+          } else {
+            const decodeHeader = (key) => {
+              const raw = request.headers?.get?.(key)
+              if (!raw) return ''
+              try { return decodeURIComponent(raw) } catch { return String(raw) }
+            }
+            fileName = decodeHeader('x-mcloud-filename')
+            parentFileId = decodeHeader('x-mcloud-parent-id')
+            remoteDir = decodeHeader('x-mcloud-remote-dir') || '/'
+            renameMode = decodeHeader('x-mcloud-rename-mode') || 'auto_rename'
+            data = Buffer.from(await request.arrayBuffer())
+          }
+          if (data.length > MAX_BROWSER_UPLOAD_BYTES) {
+            return jsonResponse(413, { error: `面板单文件上传上限为 ${formatBytes(MAX_BROWSER_UPLOAD_BYTES)}，更大文件请让 AI 调用 mcloud_drive_upload 从本机磁盘直传` })
+          }
+          const uploaded = await uploadDriveBuffer({
+            authorization: credential.authorization,
+            data,
+            fileName,
+            parentFileId: parentFileId || undefined,
+            remoteDir,
+            renameMode,
+          })
+          return jsonResponse(200, uploaded)
+        } catch (error) {
+          return driveErrorResponse(error)
+        }
+      },
+    }))
   })
 
   ctx.inject(['commands'], (commandable) => {
@@ -556,6 +935,70 @@ export function apply(ctx, config) {
           if (status.balance) lines.push(`本月剩余 Token：${status.balance}（共 ${status.granted}）`)
           if (status.expiresAt) lines.push(`令牌有效期至：${status.expiresAt}`)
           return { kind: 'success', text: lines.join('\n') }
+        } catch (error) {
+          return { kind: 'error', text: String(error?.message ?? error) }
+        }
+      },
+    })
+
+    commandable.commands.register({
+      name: 'mcloud-ls',
+      description: '移动云盘：查看目录、空间容量、分享列表或回收站（如 /mcloud-ls、/mcloud-ls /AI空间、/mcloud-ls quota、/mcloud-ls shares、/mcloud-ls trash）',
+      input: { hint: '云盘路径（默认 /）、quota、shares 或 trash' },
+      handler: async (invocation) => {
+        try {
+          const credential = await readCredentialOf(ctx, config)
+          const rawArg = String(invocation?.rawInput ?? '').trim()
+          if (/^(quota|容量|空间)$/i.test(rawArg)) {
+            const quota = await getDiskQuota({ authorization: credential.authorization, signal: invocation?.signal })
+            return {
+              kind: 'success',
+              text: `移动云盘空间：已用 ${quota.usedText} / 总计 ${quota.totalText}（剩余 ${quota.freeText}，已用 ${quota.usedPercent}%）`,
+            }
+          }
+          if (/^(trash|recycle|回收站)$/i.test(rawArg)) {
+            const trash = await listRecycleBin({ authorization: credential.authorization, pageSize: 50, signal: invocation?.signal })
+            const header = [`移动云盘回收站（共 ${trash.items.length}${trash.nextPageCursor ? '+' : ''} 项）`]
+            if (!trash.items.length) return { kind: 'success', text: `${header[0]}\n（回收站为空）` }
+            const lines = trash.items.slice(0, 50).map((item) => {
+              const tag = item.type === 'folder' ? '[目录]' : `[文件 ${formatBytes(item.size)}]`
+              const remain = item.remainingDays !== null ? ` · 剩 ${item.remainingDays} 天` : ''
+              return `${tag} ${item.name}${remain}  (id: ${item.fileId})`
+            })
+            return { kind: 'success', text: [...header, '', ...lines].join('\n') }
+          }
+          if (/^(shares?|分享)$/i.test(rawArg)) {
+            const shares = await listShareLinks({ authorization: credential.authorization, kind: 'sent', start: 1, end: 50, signal: invocation?.signal })
+            const header = [`移动云盘我的分享（共 ${shares.count || shares.items.length} 条）`]
+            if (!shares.items.length) return { kind: 'success', text: `${header[0]}\n（暂无发出的分享）` }
+            const lines = shares.items.slice(0, 50).map((item) => {
+              const code = item.passwd ? ` 提取码: ${item.passwd}` : ''
+              const state = item.invalid ? ' [已失效]' : ''
+              return `• ${item.name || item.linkId}${state}  ${item.url}${code}  (id: ${item.linkId})`
+            })
+            return { kind: 'success', text: [...header, '', ...lines].join('\n') }
+          }
+          const targetPath = rawArg || '/'
+          const [listed, quota] = await Promise.all([
+            listDrive({ authorization: credential.authorization, path: targetPath, pageSize: 50, signal: invocation?.signal }),
+            targetPath === '/'
+              ? getDiskQuota({ authorization: credential.authorization, signal: invocation?.signal }).catch(() => null)
+              : Promise.resolve(null),
+          ])
+          const header = [`移动云盘目录：${listed.folder.path || targetPath}（共 ${listed.items.length}${listed.nextPageCursor ? '+' : ''} 项）`]
+          if (quota) {
+            header.push(`空间：已用 ${quota.usedText} / ${quota.totalText}（剩余 ${quota.freeText}）`)
+          }
+          if (!listed.items.length) {
+            header.push('（空目录）')
+            return { kind: 'success', text: header.join('\n') }
+          }
+          const lines = listed.items.slice(0, 50).map((item) => {
+            if (item.type === 'folder') return `[目录] ${item.name}/  (id: ${item.fileId})`
+            return `[文件] ${item.name}  (${formatBytes(item.size)}, id: ${item.fileId})`
+          })
+          if (listed.nextPageCursor) lines.push('… 还有更多条目，可让 AI 调用 mcloud_drive_browse 翻页查看。')
+          return { kind: 'success', text: [...header, '', ...lines].join('\n') }
         } catch (error) {
           return { kind: 'error', text: String(error?.message ?? error) }
         }

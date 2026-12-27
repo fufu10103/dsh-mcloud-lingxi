@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "移动云盘灵犀",
-    "description": "把中国移动云盘「灵犀」接进 DeepSeek Harness：手机号登录或粘贴 Basic 令牌，然后直接在模型选择器里用灵犀的 Qwen、DeepSeek、GLM、豆包与九天模型。支持流式输出、五档思考、联网搜索、工具调用，以及截图与文档提问。",
+    "description": "把中国移动云盘「灵犀」AI 与个人云盘一起接进 DeepSeek Harness：手机号登录或粘贴 Basic 令牌，既可在模型选择器使用灵犀模型，也可让任意模型调用云盘浏览、搜索、上传、下载、整理、分享外链与回收站还原工具，并提供侧栏可视化云盘浏览面板、只读保护和 /mcloud-ls 命令。",
     "detail": "docs/DETAIL.md"
   },
   "provider": {

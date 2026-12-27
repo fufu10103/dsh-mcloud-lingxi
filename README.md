@@ -17,6 +17,9 @@
 - **底部额度条**：输入框工具行显示剩余 Token 额度，点开看各账号明细（当前单账号一行）
 - **模型与倍率**：底部条同排显示「Provider 移动云盘灵犀 · 模型 · x倍率」，倍率可在设置里按模型配置
 - **可选模型**：设置卡片里勾选要出现在模型选择器里的模型（配置项 `enabledModels`，空=全部）
+- **个人云盘工具**：复用当前登录态注册 `mcloud_drive_browse`、`mcloud_drive_read`、`mcloud_drive_upload`、`mcloud_drive_manage`、`mcloud_drive_share` 五个 Agent 工具（所有模型均可调用），支持查空间、列目录、搜索、取直链、读文本、下载、上传、建目录、改名、移动、复制、回收站列表与还原，以及创建/查询/取消分享外链
+- **可视化云盘浏览面板**：侧栏新增「移动云盘」面板，可图形化浏览目录、搜索、上传下载、整理文件、管理我的分享与还原回收站
+- **`/mcloud-ls` 命令与只读保护**：输入 `/mcloud-ls`（支持 `/路径`、`quota`、`trash`、`shares`）快速查看云盘；设置页「云盘」页签可随时启停云盘工具或开启只读保护
 
 ## 安装
 
@@ -75,7 +78,8 @@ dsh plugin --profile desktop add github:fufu10103/dsh-mcloud-lingxi
 | `MCLOUD_AI_BASE` | `https://ai.yun.139.com` | 对话网关 |
 | `MCLOUD_USER_BASE` | `https://user-njs.yun.139.com` | 账号网关 |
 | `MCLOUD_BENEFIT_BASE` | `https://ypqy.mcloud.139.com` | 额度接口 |
-| `MCLOUD_PERSONAL_BASE` | `https://personal-kd-njs.yun.139.com` | 云盘上传 |
+| `MCLOUD_PERSONAL_BASE` | `https://personal-kd-njs.yun.139.com` | 个人云盘文件与回收站接口 |
+| `MCLOUD_ORCH_BASE` | `https://yun.139.com` | 个人云盘分享外链网关 |
 | `MCLOUD_BROWSER_EXE` | 自动查找 | 浏览器可执行文件路径 |
 | `MCLOUD_DISABLE_CDP` | 未设置 | 设置后禁用浏览器登录 |
 | `MCLOUD_SOURCE_CHANNEL` | `101` | 渠道号 |

@@ -15,7 +15,7 @@ import { apply, Config, CREDENTIAL_REF, credentialReferenceOf, providerId } from
 
 /** A context that records registrations and resolves the services this plugin reads. */
 function fakeContext({ config = {}, credentials, attachments } = {}) {
-  const record = { adapters: [], directories: [], commands: [], effects: 0, injections: [] }
+  const record = { adapters: [], directories: [], commands: [], tools: [], effects: 0, injections: [] }
   const services = {
     credentials: credentials ?? {
       resolve: async () => ({ value: '', source: 'test' }),
@@ -39,6 +39,15 @@ function fakeContext({ config = {}, credentials, attachments } = {}) {
       register(definition) {
         record.commands.push(definition)
         return () => {}
+      },
+    },
+    tools: {
+      register(definition) {
+        record.tools.push(definition)
+        return () => {
+          const idx = record.tools.indexOf(definition)
+          if (idx >= 0) record.tools.splice(idx, 1)
+        }
       },
     },
     get(serviceName) {
@@ -79,15 +88,34 @@ test('apply joins the configurable-provider directory with the namespace the Mod
   assert.deepEqual(entry.settingsPath, ['account'])
 })
 
-test('apply registers both commands', () => {
+test('apply registers all slash commands', () => {
   const { ctx, record } = fakeContext()
   apply(ctx, { displayName: '移动云盘灵犀', allowBrowserLogin: true, account: { apiKeyEnv: '' } })
   const names = record.commands.map((command) => command.name).sort()
-  assert.deepEqual(names, ['mcloud', 'mcloud-login'])
+  assert.deepEqual(names, ['mcloud', 'mcloud-login', 'mcloud-ls'])
   for (const command of record.commands) {
     assert.equal(typeof command.handler, 'function')
     assert.ok(command.description.length > 0)
   }
+})
+
+test('apply registers the five cloud drive tools when enabled', () => {
+  const { ctx, record } = fakeContext()
+  apply(ctx, { displayName: '移动云盘灵犀', allowBrowserLogin: true, enableDriveTools: true, account: { apiKeyEnv: '' } })
+  const names = record.tools.map((tool) => tool.name).sort()
+  assert.deepEqual(names, [
+    'mcloud_drive_browse',
+    'mcloud_drive_manage',
+    'mcloud_drive_read',
+    'mcloud_drive_share',
+    'mcloud_drive_upload',
+  ])
+})
+
+test('apply skips cloud drive tools when disabled in config', () => {
+  const { ctx, record } = fakeContext()
+  apply(ctx, { displayName: '移动云盘灵犀', allowBrowserLogin: true, enableDriveTools: false, account: { apiKeyEnv: '' } })
+  assert.equal(record.tools.length, 0)
 })
 
 test('the credential reference defaults to the name the Models page derives', () => {

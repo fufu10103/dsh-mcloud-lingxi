@@ -1,7 +1,8 @@
 {
   "name": "dsh-mcloud-lingxi",
-  "version": "0.2.0",
-  "description": "移动云盘「灵犀」AI 接入 DeepSeek Harness：手机号登录、流式对话、五档思考、工具调用、图片与文档；输入框额度条、模型/倍率、可选模型。",
+  "version": "0.3.0",
+  "description": "移动云盘「灵犀」AI 与个人云盘接入 DeepSeek Harness：手机号登录、流式对话、五档思考、工具调用、图片与文档；内置个人云盘 5 个读写/分享/回收站工具、可视化云盘浏览面板与 /mcloud-ls 命令。",
+  "author": "fufu10103",
   "type": "module",
   "main": "./index.js",
   "scripts": {
