@@ -21,6 +21,7 @@ const ENVIRONMENT_DEFAULTS = Object.freeze({
   MCLOUD_USER_BASE: 'https://user-njs.yun.139.com',
   MCLOUD_BENEFIT_BASE: 'https://ypqy.mcloud.139.com',
   MCLOUD_PERSONAL_BASE: 'https://personal-kd-njs.yun.139.com',
+  MCLOUD_ORCH_BASE: 'https://yun.139.com',
   MCLOUD_SOURCE_CHANNEL: '101',
   MCLOUD_H5_VERSION: '2.4.2',
 })
@@ -53,6 +54,9 @@ export const ENDPOINTS = {
   },
   get personal() {
     return trimSlash(environmentValue('MCLOUD_PERSONAL_BASE'))
+  },
+  get orch() {
+    return trimSlash(environmentValue('MCLOUD_ORCH_BASE'))
   },
   get sourceChannel() {
     return String(environmentValue('MCLOUD_SOURCE_CHANNEL'))

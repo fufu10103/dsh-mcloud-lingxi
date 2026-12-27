@@ -20,6 +20,8 @@ function normalize(raw) {
   if (raw && typeof raw === 'object') {
     if (typeof raw.showCreditDock === 'boolean') out.showCreditDock = raw.showCreditDock
     if (typeof raw.showModelDetail === 'boolean') out.showModelDetail = raw.showModelDetail
+    if (typeof raw.enableDriveTools === 'boolean') out.enableDriveTools = raw.enableDriveTools
+    if (typeof raw.driveReadOnly === 'boolean') out.driveReadOnly = raw.driveReadOnly
     if (Array.isArray(raw.enabledModels)) out.enabledModels = raw.enabledModels.filter((id) => typeof id === 'string')
     if (raw.modelRatios && typeof raw.modelRatios === 'object' && !Array.isArray(raw.modelRatios)) {
       const ratios = {}
