@@ -463,13 +463,14 @@ window.__ModuleLoader__.load({
     /**
      * Inline quota button and account popover, shared by both composer slots.
      *
-     * The popover is a fixed child of this component, never a document.body
-     * child. It is measured before paint and translated through the offset
-     * parent's transformed origin. A document-level listener only closes it;
-     * it owns no DOM nodes.
+     * When the host supplies `useDocumentPortal`, the popover portals to
+     * `document.body` so composer overflow/containment never clips it; older
+     * hosts without that hook fall back to inline fixed positioning with
+     * offset-parent compensation.
      */
     function CreditDock(props) {
       const { t, zone } = props
+      const Portal = typeof props.useDocumentPortal === 'function' ? props.useDocumentPortal() : null
       const [, setProjectionRevision] = React.useState(0)
       const selection = props.useProjection?.('modelSelection')
       const current = selection?.next ?? selection?.lastUsed
@@ -684,7 +685,7 @@ window.__ModuleLoader__.load({
             'aria-expanded': open,
             onClick: () => setOpen((value) => !value),
           }, label),
-          panel))
+          panel && Portal ? h(Portal, null, panel) : panel))
     }
 
     /**
@@ -1170,7 +1171,7 @@ window.__ModuleLoader__.load({
      *
      * A registration-time capture would go stale across a reconnect: the
      * connection plugin replaces the remote object, and a card holding the old
-     * one would write to a dead channel.
+     * one would write to a channel nobody is listening on.
      */
     function formatDriveSize(bytes) {
       const n = Number(bytes)
@@ -2040,7 +2041,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'remote', 'remote.credentials'],
+      inject: ['slots', 'locale', 'remote', 'remote:credentials'],
       apply(ctx) {
         // Registering the copy is what makes `t()` resolve real text: without
         // it the locale service returns the key itself and the card renders

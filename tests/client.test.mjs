@@ -72,6 +72,8 @@ test('the client module loads without requiring anything', () => {
   const module = loadClientModule()
   assert.equal(typeof module.apply, 'function')
   assert.ok(Array.isArray(module.inject))
+  assert.ok(module.inject.includes('remote:credentials'), 'must use DSH 0.4 colon associate service key')
+  assert.ok(!module.inject.includes('remote.credentials'), 'must not use deprecated dot associate service key')
 })
 
 test('apply registers its copy with the locale service', () => {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1
+
+### 兼容（DSH 0.4.0）
+- **Cordis 关联服务键名**：`client.js` 将废弃的 `remote.credentials` 注入键迁至 DSH `0.4.0` 规范的 `remote:credentials`，并在 `tests/client.test.mjs` 增加回归断言。
+- **额度条弹层 Portal**：`CreditDock` 优先通过宿主标准 hook `useDocumentPortal()` 将弹层渲染至 `document.body`，避免受 composer 容器裁切；旧宿主无该 hook 时自动回退原内联定位。
+- **预发布 peerDependencies 兼容**：扩展 `@deepseek-ai/dsh-credentials` 与 `@deepseek-ai/dsh-llm` 的 `peerDependencies` 范围以覆盖 `0.3.x` / `0.4.x` 预发布与正式版本。
+
 ## 0.3.0
 
 ### 新增
