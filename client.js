@@ -23,6 +23,16 @@ window.__ModuleLoader__.load({
     const STATUS_ROUTE = '/api/mcloud-lingxi/status'
     const DOCK_ROUTE = '/api/mcloud-lingxi/dock'
     const ENABLED_MODELS_ROUTE = '/api/mcloud-lingxi/enabled-models'
+    const DRIVE_ROUTE = '/api/mcloud-lingxi/drive'
+    const DRIVE_QUOTA_ROUTE = '/api/mcloud-lingxi/drive/quota'
+    const DRIVE_LIST_ROUTE = '/api/mcloud-lingxi/drive/list'
+    const DRIVE_SEARCH_ROUTE = '/api/mcloud-lingxi/drive/search'
+    const DRIVE_LINK_ROUTE = '/api/mcloud-lingxi/drive/link'
+    const DRIVE_TRASH_ROUTE = '/api/mcloud-lingxi/drive/trash'
+    const DRIVE_SHARES_ROUTE = '/api/mcloud-lingxi/drive/shares'
+    const DRIVE_ACTION_ROUTE = '/api/mcloud-lingxi/drive/action'
+    const DRIVE_UPLOAD_ROUTE = '/api/mcloud-lingxi/drive/upload'
+    const DRIVE_PANEL_ID = 'mcloud-drive'
 
     const DOCK_STYLES = `
 .mcloud-credits-dock{position:relative;display:inline-flex;align-items:center;min-width:0;max-width:100%;font:inherit}
@@ -125,6 +135,7 @@ window.__ModuleLoader__.load({
         tabAccount: '账号',
         tabModels: '模型',
         tabDisplay: '显示',
+        tabDrive: '云盘',
         modelsSelected: '已选 {selected} / {total}',
         modelsOnlyEnabled: '仅勾选的模型会出现在 DSH 模型选择器里；全选等于不限制。图片输入只对上游标记为原生多模态的模型开放（与账号元数据一致）。',
         modelsAllSelect: '全选',
@@ -141,6 +152,80 @@ window.__ModuleLoader__.load({
         displayModelDetailDesc: '在额度右边显示当前模型与倍率；Provider 移动云盘灵犀 是身份标识，不受开关控制。',
         displayNotWritable: '这个宿主没给插件开配置存储，开关只能看不能改。',
         modelsNotWritable: '当前宿主只读，模型选择无法保存。',
+        driveTitle: '移动云盘工具',
+        driveHint: '复用当前移动云盘登录态，把个人云盘能力注册为 DSH Agent 工具（所有模型均可调用）与 /mcloud-ls 命令。',
+        driveEnabled: '启用移动云盘 Agent 工具',
+        driveEnabledDesc: '开启后注册 mcloud_drive_browse、mcloud_drive_read、mcloud_drive_upload、mcloud_drive_manage、mcloud_drive_share 五个工具；关闭后立刻卸载。',
+        driveReadOnly: '只读保护模式',
+        driveReadOnlyDesc: '仅允许查询容量、浏览目录、搜索、查分享/回收站与下载/读文本；阻止上传、新建、重命名、移动、复制、创建/取消分享与移入/还原回收站。',
+        driveSaved: '云盘工具设置已保存并立即生效。',
+        driveCommandsNote: '对话里可输入 /mcloud-ls、/mcloud-ls /路径、/mcloud-ls quota、/mcloud-ls shares 或 /mcloud-ls trash，也可以直接从左侧栏打开「移动云盘」面板。',
+        driveOpenPanel: '打开移动云盘浏览面板',
+        drivePanelNav: '移动云盘',
+        drivePanelTitle: '移动云盘',
+        drivePanelSubtitle: '浏览个人云盘文件、上传下载、管理分享外链与回收站',
+        driveReadOnlyBadge: '只读保护',
+        driveQuotaText: '已用 {used} / {total} · 剩余 {free}',
+        driveTabFiles: '全部文件',
+        driveTabShares: '我的分享',
+        driveTabTrash: '回收站',
+        driveRootName: '根目录',
+        driveBack: '返回上级',
+        driveRefresh: '刷新',
+        driveSearchPlaceholder: '搜索当前目录及子目录文件名…',
+        driveSearchBtn: '搜索',
+        driveSearchClear: '退出搜索',
+        driveSearchSummary: '搜索「{query}」找到 {count} 项（扫描 {dirs} 个目录）',
+        driveNewFolder: '新建文件夹',
+        driveNewFolderPlaceholder: '输入新文件夹名称',
+        driveUpload: '上传文件',
+        driveUploading: '上传中 ({current}/{total})…',
+        driveSortUpdated: '最近更新',
+        driveSortName: '名称',
+        driveSortSize: '大小',
+        driveColName: '名称',
+        driveColSize: '大小',
+        driveColUpdated: '修改时间',
+        driveColActions: '操作',
+        driveEmptyFolder: '当前目录为空。',
+        driveEmptySearch: '未找到匹配的文件或文件夹。',
+        driveLoadMore: '加载更多',
+        driveActOpen: '打开',
+        driveActDownload: '下载',
+        driveActCopyLink: '直链',
+        driveActShare: '分享',
+        driveActRename: '重命名',
+        driveActTrash: '删除',
+        driveActRestore: '还原',
+        driveActCancelShare: '取消分享',
+        driveActCopy: '复制',
+        driveCreateConfirm: '创建',
+        driveRenameConfirm: '保存名称',
+        driveCancel: '取消',
+        driveRenamePrompt: '重命名「{name}」：',
+        driveShareTitle: '创建分享链接：{name}',
+        driveShareNamePlaceholder: '分享名称（留空使用原文件名）',
+        driveShareExpiry: '有效期',
+        driveSharePerm: '永久有效',
+        driveShareSeven: '7 天',
+        driveShareOne: '1 天',
+        driveShareEncrypt: '生成 4 位提取码',
+        driveShareCreateBtn: '生成分享链接',
+        driveShareResultTitle: '分享链接已创建',
+        driveShareCodeLabel: '提取码：{code}',
+        driveShareSent: '我发出的',
+        driveShareReceived: '我收到的',
+        driveShareEmpty: '暂无分享记录。',
+        driveShareInvalid: '已失效',
+        driveShareValid: '有效',
+        driveShareStats: '浏览 {views} · 下载 {downloads} · 转存 {saves}',
+        driveTrashEmpty: '回收站为空。',
+        driveTrashRemain: '剩余 {days} 天',
+        driveTrashNote: '移入回收站的文件会保留一段时间，点击「还原」可恢复到原目录。',
+        driveCopied: '已复制到剪贴板。',
+        driveActionDone: '操作完成。',
+        driveNeedSignIn: '尚未登录移动云盘。请先前往「设置 → 移动云盘」登录，或在对话里运行 /mcloud-login。',
+        driveLoadingList: '正在加载移动云盘数据…',
       },
       en: {
         nav: 'Mobile Cloud',
@@ -191,6 +276,7 @@ window.__ModuleLoader__.load({
         tabAccount: 'Account',
         tabModels: 'Models',
         tabDisplay: 'Display',
+        tabDrive: 'Drive',
         modelsSelected: '{selected} / {total} selected',
         modelsOnlyEnabled: 'Only checked models appear in the DSH model picker; select all means no limit. Image input is offered only for models the account marks as native multimodal.',
         modelsAllSelect: 'Select all',
@@ -207,6 +293,80 @@ window.__ModuleLoader__.load({
         displayModelDetailDesc: 'Show the current model and rate next to the credits; the provider name is a fixed identity label and is not affected.',
         displayNotWritable: 'This host gives the plugin nowhere to persist settings, so the switches are read-only.',
         modelsNotWritable: 'This host is read-only, model selection cannot be saved.',
+        driveTitle: 'Cloud Drive Tools',
+        driveHint: 'Reuses the current China Mobile Cloud sign-in to expose personal cloud drive tools (callable by any model in DSH) and the /mcloud-ls command.',
+        driveEnabled: 'Enable Cloud Drive agent tools',
+        driveEnabledDesc: 'Registers mcloud_drive_browse, mcloud_drive_read, mcloud_drive_upload, mcloud_drive_manage, and mcloud_drive_share; unregisters them immediately when turned off.',
+        driveReadOnly: 'Read-only protection',
+        driveReadOnlyDesc: 'Allows quota checks, directory listing, search, shares/recycle-bin listing, and downloads/text reads only; blocks uploads, mkdir, rename, move, copy, share creation/cancellation, and trash/restore.',
+        driveSaved: 'Cloud Drive settings saved and applied immediately.',
+        driveCommandsNote: 'Run /mcloud-ls, /mcloud-ls /path, /mcloud-ls quota, /mcloud-ls shares, or /mcloud-ls trash in chat, or open the Mobile Cloud panel from the sidebar.',
+        driveOpenPanel: 'Open Cloud Drive Panel',
+        drivePanelNav: 'Mobile Cloud',
+        drivePanelTitle: 'China Mobile Cloud Drive',
+        drivePanelSubtitle: 'Browse personal cloud files, upload/download, and manage share links & recycle bin',
+        driveReadOnlyBadge: 'Read-only',
+        driveQuotaText: 'Used {used} / {total} · Free {free}',
+        driveTabFiles: 'Files',
+        driveTabShares: 'My Shares',
+        driveTabTrash: 'Recycle Bin',
+        driveRootName: 'Root',
+        driveBack: 'Up',
+        driveRefresh: 'Refresh',
+        driveSearchPlaceholder: 'Search filenames under current folder…',
+        driveSearchBtn: 'Search',
+        driveSearchClear: 'Clear',
+        driveSearchSummary: 'Search "{query}": {count} match(es) ({dirs} folders scanned)',
+        driveNewFolder: 'New Folder',
+        driveNewFolderPlaceholder: 'Enter new folder name',
+        driveUpload: 'Upload',
+        driveUploading: 'Uploading ({current}/{total})…',
+        driveSortUpdated: 'Updated',
+        driveSortName: 'Name',
+        driveSortSize: 'Size',
+        driveColName: 'Name',
+        driveColSize: 'Size',
+        driveColUpdated: 'Updated',
+        driveColActions: 'Actions',
+        driveEmptyFolder: 'This folder is empty.',
+        driveEmptySearch: 'No matching files or folders found.',
+        driveLoadMore: 'Load more',
+        driveActOpen: 'Open',
+        driveActDownload: 'Download',
+        driveActCopyLink: 'Link',
+        driveActShare: 'Share',
+        driveActRename: 'Rename',
+        driveActTrash: 'Trash',
+        driveActRestore: 'Restore',
+        driveActCancelShare: 'Revoke',
+        driveActCopy: 'Copy',
+        driveCreateConfirm: 'Create',
+        driveRenameConfirm: 'Save name',
+        driveCancel: 'Cancel',
+        driveRenamePrompt: 'Rename "{name}":',
+        driveShareTitle: 'Create share link: {name}',
+        driveShareNamePlaceholder: 'Share title (optional)',
+        driveShareExpiry: 'Expires',
+        driveSharePerm: 'Never',
+        driveShareSeven: '7 days',
+        driveShareOne: '1 day',
+        driveShareEncrypt: 'Require 4-char extract code',
+        driveShareCreateBtn: 'Create link',
+        driveShareResultTitle: 'Share link created',
+        driveShareCodeLabel: 'Code: {code}',
+        driveShareSent: 'Sent',
+        driveShareReceived: 'Received',
+        driveShareEmpty: 'No share links yet.',
+        driveShareInvalid: 'Expired',
+        driveShareValid: 'Active',
+        driveShareStats: '{views} views · {downloads} downloads · {saves} saves',
+        driveTrashEmpty: 'Recycle bin is empty.',
+        driveTrashRemain: '{days}d left',
+        driveTrashNote: 'Trashed items stay here temporarily; click Restore to return them to their original folder.',
+        driveCopied: 'Copied to clipboard.',
+        driveActionDone: 'Done.',
+        driveNeedSignIn: 'Not signed in to China Mobile Cloud. Sign in under Settings → Mobile Cloud or run /mcloud-login.',
+        driveLoadingList: 'Loading cloud drive…',
       },
     }
 
@@ -547,6 +707,7 @@ window.__ModuleLoader__.load({
       const [message, setMessage] = React.useState(null)
       const [statusData, setStatusData] = React.useState(null)
       const [dockDraft, setDockDraft] = React.useState({ credits: true, modelDetail: true })
+      const [driveDraft, setDriveDraft] = React.useState({ enabled: true, readOnly: false })
       const [modelDraft, setModelDraft] = React.useState([])
       const [settingsBusy, setSettingsBusy] = React.useState('')
       const [settingsMessage, setSettingsMessage] = React.useState(null)
@@ -577,6 +738,10 @@ window.__ModuleLoader__.load({
           setDockDraft({
             credits: next.dock?.credits !== false,
             modelDetail: next.dock?.modelDetail !== false,
+          })
+          setDriveDraft({
+            enabled: next.drive?.enabled !== false,
+            readOnly: next.drive?.readOnly === true,
           })
           const list = Array.isArray(next.models) ? next.models : []
           const enabledIds = list.filter((model) => model.enabled !== false).map((model) => model.id)
@@ -620,6 +785,23 @@ window.__ModuleLoader__.load({
           setSettingsBusy('')
         }
       }, [dockDraft, postJson, t])
+
+      const saveDrive = React.useCallback(async () => {
+        setSettingsBusy('drive')
+        setSettingsMessage(null)
+        try {
+          const result = await postJson(DRIVE_ROUTE, {
+            enabled: driveDraft.enabled === true,
+            readOnly: driveDraft.readOnly === true,
+          })
+          setStatusData((current) => ({ ...current, drive: result.drive || driveDraft, writable: result.writable }))
+          setSettingsMessage({ kind: 'ok', text: t('driveSaved') })
+        } catch (reason) {
+          setSettingsMessage({ kind: 'error', text: fill(t('saveFailed'), { reason: dockErrorMessage(reason) }) })
+        } finally {
+          setSettingsBusy('')
+        }
+      }, [driveDraft, postJson, t])
 
       const saveModels = React.useCallback(async () => {
         setSettingsBusy('models')
@@ -862,6 +1044,48 @@ window.__ModuleLoader__.load({
             disabled: !writable || settingsBusy === 'dock',
             onClick: () => void saveDock(),
           }, settingsBusy === 'dock' ? t('saving') : t('save'))))
+      const driveSettings = h('section', { className: 'mcloud-panel mcloud-credits-settings', 'aria-label': t('driveTitle') },
+        h('div', { className: 'mcloud-settings-head' },
+          h('div', { className: 'mcloud-settings-heading' },
+            h('h3', { className: 'mcloud-credits-settings-title' }, t('driveTitle')),
+            h('p', { className: 'mcloud-hint' }, t('driveHint'))),
+          !writable ? h('span', { className: 'mcloud-readonly' }, t('displayNotWritable')) : null),
+        h('div', { className: 'mcloud-display-list' },
+          h('label', { className: 'mcloud-display-row' },
+            h('input', {
+              type: 'checkbox',
+              checked: driveDraft.enabled,
+              disabled: !writable || settingsBusy === 'drive',
+              onChange: (event) => setDriveDraft((value) => ({ ...value, enabled: event.target.checked })),
+            }),
+            h('span', { className: 'mcloud-display-text' },
+              h('span', { className: 'mcloud-display-label' }, t('driveEnabled')),
+              h('span', { className: 'mcloud-display-desc' }, t('driveEnabledDesc')))),
+          h('label', { className: 'mcloud-display-row' },
+            h('input', {
+              type: 'checkbox',
+              checked: driveDraft.readOnly,
+              disabled: !writable || !driveDraft.enabled || settingsBusy === 'drive',
+              onChange: (event) => setDriveDraft((value) => ({ ...value, readOnly: event.target.checked })),
+            }),
+            h('span', { className: 'mcloud-display-text' },
+              h('span', { className: 'mcloud-display-label' }, t('driveReadOnly')),
+              h('span', { className: 'mcloud-display-desc' }, t('driveReadOnlyDesc'))))),
+        h('p', { className: 'mcloud-hint' }, t('driveCommandsNote')),
+        h('div', { className: 'mcloud-actions mcloud-actions-end' },
+          typeof props.openDrivePanel === 'function'
+            ? h('button', {
+              type: 'button',
+              className: 'mcloud-button',
+              onClick: () => props.openDrivePanel(),
+            }, t('driveOpenPanel'))
+            : null,
+          h('button', {
+            type: 'button',
+            className: 'mcloud-button mcloud-button-primary',
+            disabled: !writable || settingsBusy === 'drive',
+            onClick: () => void saveDrive(),
+          }, settingsBusy === 'drive' ? t('saving') : t('save'))))
       const selectedCount = modelDraft.filter((id) => models.some((model) => model.id === id)).length
       const modelSettings = h('section', { className: 'mcloud-panel mcloud-credits-settings', 'aria-label': t('modelsTitle') },
         h('div', { className: 'mcloud-models-head' },
@@ -916,6 +1140,7 @@ window.__ModuleLoader__.load({
       const tabBar = h('div', { className: 'mcloud-tabs', role: 'tablist' },
         h('button', { type: 'button', role: 'tab', 'aria-selected': activeTab === 'account', className: `mcloud-tab${activeTab === 'account' ? ' mcloud-tab-active' : ''}`, onClick: () => setActiveTab('account') }, t('tabAccount')),
         h('button', { type: 'button', role: 'tab', 'aria-selected': activeTab === 'models', className: `mcloud-tab${activeTab === 'models' ? ' mcloud-tab-active' : ''}`, onClick: () => setActiveTab('models') }, t('tabModels')),
+        h('button', { type: 'button', role: 'tab', 'aria-selected': activeTab === 'drive', className: `mcloud-tab${activeTab === 'drive' ? ' mcloud-tab-active' : ''}`, onClick: () => setActiveTab('drive') }, t('tabDrive')),
         h('button', { type: 'button', role: 'tab', 'aria-selected': activeTab === 'display', className: `mcloud-tab${activeTab === 'display' ? ' mcloud-tab-active' : ''}`, onClick: () => setActiveTab('display') }, t('tabDisplay')))
 
       const accountPanel = h('div', { className: 'mcloud-panel mcloud-panel-stack' },
@@ -935,6 +1160,7 @@ window.__ModuleLoader__.load({
         tabBar,
         activeTab === 'account' ? accountPanel : null,
         activeTab === 'models' ? modelSettings : null,
+        activeTab === 'drive' ? driveSettings : null,
         activeTab === 'display' ? displaySettings : null,
         settingsFeedback)
     }
@@ -944,14 +1170,761 @@ window.__ModuleLoader__.load({
      *
      * A registration-time capture would go stale across a reconnect: the
      * connection plugin replaces the remote object, and a card holding the old
-     * one would write to a channel nobody is listening on.
+     * one would write to a dead channel.
      */
+    function formatDriveSize(bytes) {
+      const n = Number(bytes)
+      if (!Number.isFinite(n) || n <= 0) return '—'
+      const units = ['B', 'KB', 'MB', 'GB', 'TB']
+      let v = n
+      let i = 0
+      while (v >= 1024 && i < units.length - 1) {
+        v /= 1024
+        i += 1
+      }
+      return i === 0 ? `${Math.trunc(v)} B` : `${v.toFixed(v >= 100 ? 0 : v >= 10 ? 1 : 2)} ${units[i]}`
+    }
+
+    function formatShortTime(raw) {
+      const text = String(raw || '').trim()
+      if (!text) return '—'
+      const date = new Date(text)
+      if (Number.isNaN(date.getTime())) return text.slice(0, 16)
+      const pad = (x) => String(x).padStart(2, '0')
+      return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+    }
+
+    async function copyPlainText(text) {
+      const value = String(text || '')
+      if (!value) return false
+      try {
+        if (navigator?.clipboard?.writeText) {
+          await navigator.clipboard.writeText(value)
+          return true
+        }
+      } catch { /* fallback below */ }
+      try {
+        const area = document.createElement('textarea')
+        area.value = value
+        area.style.position = 'fixed'
+        area.style.opacity = '0'
+        document.body.appendChild(area)
+        area.select()
+        const ok = document.execCommand('copy')
+        document.body.removeChild(area)
+        return ok
+      } catch {
+        return false
+      }
+    }
+
+    async function fetchDriveJson(url, options) {
+      const res = await fetch(url, { credentials: 'include', ...(options || {}) })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        const err = new Error(body?.error || body?.message || `HTTP ${res.status}`)
+        err.status = res.status
+        err.code = body?.code || ''
+        throw err
+      }
+      return body
+    }
+
+    const DRIVE_PANEL_STYLES = `
+.mcloud-drive-page{box-sizing:border-box;display:flex;flex-direction:column;height:100%;min-height:0;padding:18px 22px;gap:14px;background:var(--dsw-alias-bg-layer-0,transparent);color:var(--dsw-alias-label-primary);font:inherit;overflow:hidden}
+.mcloud-drive-header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.mcloud-drive-title-row{display:flex;align-items:center;gap:10px}
+.mcloud-drive-title{margin:0;font-size:18px;font-weight:600;line-height:24px;color:var(--dsw-alias-label-primary)}
+.mcloud-drive-subtitle{margin:3px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+.mcloud-drive-badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:11px;line-height:16px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary)}
+.mcloud-drive-badge-warn{border-color:var(--dsw-alias-state-warning-primary,#d97706);color:var(--dsw-alias-state-warning-primary,#d97706)}
+.mcloud-drive-badge-ok{border-color:var(--dsw-alias-state-success-primary);color:var(--dsw-alias-state-success-primary)}
+.mcloud-drive-badge-err{border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary)}
+.mcloud-drive-quota{display:flex;flex-direction:column;gap:5px;min-width:240px;max-width:340px;padding:8px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-1)}
+.mcloud-drive-quota-bar{height:6px;border-radius:999px;background:var(--dsw-alias-bg-layer-2);overflow:hidden}
+.mcloud-drive-quota-fill{height:100%;border-radius:999px;background:var(--dsw-alias-brand-primary);transition:width .2s ease}
+.mcloud-drive-quota-label{font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
+.mcloud-drive-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.mcloud-drive-subtabs{display:inline-flex;gap:2px;padding:3px;border-radius:10px;background:var(--dsw-alias-bg-layer-2)}
+.mcloud-drive-subtab{box-sizing:border-box;height:28px;padding:0 14px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
+.mcloud-drive-subtab:hover{color:var(--dsw-alias-label-primary)}
+.mcloud-drive-subtab-active{background:var(--dsw-alias-bg-layer-1);border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary);font-weight:600}
+.mcloud-drive-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.mcloud-drive-crumbs{display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-width:0;flex:1;padding:6px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:9px;background:var(--dsw-alias-bg-layer-1);font-size:12px}
+.mcloud-drive-crumb{padding:2px 6px;border:none;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;cursor:pointer}
+.mcloud-drive-crumb:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.mcloud-drive-crumb-current{color:var(--dsw-alias-label-primary);font-weight:500}
+.mcloud-drive-crumb-sep{color:var(--dsw-alias-label-dimmed);user-select:none}
+.mcloud-drive-search{display:flex;align-items:center;gap:6px;min-width:220px}
+.mcloud-drive-input{box-sizing:border-box;height:30px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;outline:none;min-width:0;flex:1}
+.mcloud-drive-input:focus{border-color:var(--dsw-alias-brand-primary)}
+.mcloud-drive-select{box-sizing:border-box;height:30px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;cursor:pointer}
+.mcloud-drive-btn{box-sizing:border-box;height:30px;padding:0 11px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
+.mcloud-drive-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.mcloud-drive-btn:disabled{opacity:.45;cursor:not-allowed}
+.mcloud-drive-btn-primary{background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-foreground);border-color:transparent}
+.mcloud-drive-btn-primary:hover:not(:disabled){background:var(--dsw-alias-button-primary-hover)}
+.mcloud-drive-btn-sm{height:24px;padding:0 8px;border-radius:6px;font-size:11px}
+.mcloud-drive-btn-danger{color:var(--dsw-alias-state-error-primary)}
+.mcloud-drive-inline-card{display:flex;flex-direction:column;gap:10px;padding:12px 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-1)}
+.mcloud-drive-inline-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.mcloud-drive-inline-title{margin:0;font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary)}
+.mcloud-drive-banner{margin:0;padding:8px 12px;border-radius:8px;font-size:12px;line-height:18px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary)}
+.mcloud-drive-banner-ok{border-color:var(--dsw-alias-state-success-primary);color:var(--dsw-alias-state-success-primary)}
+.mcloud-drive-banner-err{border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary)}
+.mcloud-drive-table-wrap{flex:1;min-height:0;overflow:auto;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1)}
+.mcloud-drive-table{width:100%;border-collapse:collapse;font-size:12px}
+.mcloud-drive-table th{position:sticky;top:0;z-index:1;padding:9px 12px;text-align:left;font-weight:500;color:var(--dsw-alias-label-tertiary);background:var(--dsw-alias-bg-layer-2);border-bottom:1px solid var(--dsw-alias-border-l2);white-space:nowrap}
+.mcloud-drive-table td{padding:9px 12px;border-bottom:1px solid var(--dsw-alias-border-l2);vertical-align:middle}
+.mcloud-drive-table tr:last-child td{border-bottom:none}
+.mcloud-drive-table tbody tr:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.mcloud-drive-name-cell{display:flex;align-items:center;gap:8px;min-width:0;max-width:460px}
+.mcloud-drive-name-btn{border:none;padding:0;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-weight:500;text-align:left;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mcloud-drive-name-btn:hover{text-decoration:underline;color:var(--dsw-alias-brand-primary)}
+.mcloud-drive-name-text{color:var(--dsw-alias-label-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mcloud-drive-path-sub{display:block;font-size:11px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mcloud-drive-row-actions{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.mcloud-drive-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:48px 20px;color:var(--dsw-alias-label-tertiary);font-size:13px;text-align:center}
+.mcloud-drive-footer{display:flex;justify-content:center;padding:10px}
+.mcloud-drive-share-link{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;color:var(--dsw-alias-brand-primary);word-break:break-all}
+`
+
+    function DrivePanelStyles() {
+      return h('style', { 'data-mcloud-drive-panel': '' }, DRIVE_PANEL_STYLES)
+    }
+
+    function DriveBrowserPanel({ t }) {
+      const [subTab, setSubTab] = React.useState('files')
+      const [quota, setQuota] = React.useState(null)
+      const [readOnly, setReadOnly] = React.useState(false)
+      const [signedOut, setSignedOut] = React.useState(false)
+      const [banner, setBanner] = React.useState(null)
+      const [busy, setBusy] = React.useState(false)
+
+      // 文件浏览状态
+      const [crumbs, setCrumbs] = React.useState([{ fileId: '/', name: '', path: '/' }])
+      const [items, setItems] = React.useState([])
+      const [nextCursor, setNextCursor] = React.useState('')
+      const [orderBy, setOrderBy] = React.useState('updated_at')
+      const [searchInput, setSearchInput] = React.useState('')
+      const [searchState, setSearchState] = React.useState(null)
+      const [uploadProgress, setUploadProgress] = React.useState(null)
+      const fileInputRef = React.useRef(null)
+
+      // 行内新建文件夹 / 重命名 / 创建分享状态
+      const [mkdirOpen, setMkdirOpen] = React.useState(false)
+      const [mkdirName, setMkdirName] = React.useState('')
+      const [renameTarget, setRenameTarget] = React.useState(null)
+      const [renameDraft, setRenameDraft] = React.useState('')
+      const [shareTarget, setShareTarget] = React.useState(null)
+      const [shareName, setShareName] = React.useState('')
+      const [shareExpiry, setShareExpiry] = React.useState(7)
+      const [shareEncrypt, setShareEncrypt] = React.useState(true)
+      const [shareResult, setShareResult] = React.useState(null)
+
+      // 我的分享状态
+      const [shareKind, setShareKind] = React.useState('sent')
+      const [shares, setShares] = React.useState([])
+
+      // 回收站状态
+      const [trashItems, setTrashItems] = React.useState([])
+      const [trashCursor, setTrashCursor] = React.useState('')
+
+      const mountedRef = React.useRef(true)
+      React.useEffect(() => {
+        mountedRef.current = true
+        return () => { mountedRef.current = false }
+      }, [])
+
+      const currentFolder = crumbs[crumbs.length - 1] || { fileId: '/', name: '', path: '/' }
+
+      const handleApiError = React.useCallback((error) => {
+        if (!mountedRef.current) return
+        if (error?.status === 401 || error?.code === 'MISSING_CREDENTIAL' || error?.code === 'INVALID_CREDENTIAL') {
+          setSignedOut(true)
+        }
+        setBanner({ kind: 'error', text: String(error?.message ?? error) })
+      }, [])
+
+      const loadQuota = React.useCallback(async () => {
+        try {
+          const res = await fetchDriveJson(DRIVE_QUOTA_ROUTE)
+          if (!mountedRef.current) return
+          setSignedOut(false)
+          setQuota(res.quota || null)
+          setReadOnly(res.drive?.readOnly === true)
+        } catch (error) {
+          if (error?.status === 401) {
+            if (mountedRef.current) setSignedOut(true)
+          }
+        }
+      }, [])
+
+      const loadFolder = React.useCallback(async (folder, { cursor = '', append = false, sort = orderBy } = {}) => {
+        setBusy(true)
+        if (!append) setBanner(null)
+        try {
+          const params = new URLSearchParams()
+          if (folder?.fileId) params.set('fileId', folder.fileId)
+          else params.set('path', folder?.path || '/')
+          if (cursor) params.set('cursor', cursor)
+          params.set('orderBy', sort)
+          params.set('orderDirection', sort === 'name' ? 'ASC' : 'DESC')
+          const res = await fetchDriveJson(`${DRIVE_LIST_ROUTE}?${params.toString()}`)
+          if (!mountedRef.current) return
+          setSignedOut(false)
+          const nextItems = Array.isArray(res.items) ? res.items : []
+          setItems((prev) => (append ? [...prev, ...nextItems] : nextItems))
+          setNextCursor(res.nextPageCursor || '')
+          setSearchState(null)
+        } catch (error) {
+          handleApiError(error)
+        } finally {
+          if (mountedRef.current) setBusy(false)
+        }
+      }, [orderBy, handleApiError])
+
+      const loadShares = React.useCallback(async (kind = shareKind) => {
+        setBusy(true)
+        setBanner(null)
+        try {
+          const res = await fetchDriveJson(`${DRIVE_SHARES_ROUTE}?kind=${encodeURIComponent(kind)}`)
+          if (!mountedRef.current) return
+          setSignedOut(false)
+          setShares(Array.isArray(res.items) ? res.items : [])
+        } catch (error) {
+          handleApiError(error)
+        } finally {
+          if (mountedRef.current) setBusy(false)
+        }
+      }, [shareKind, handleApiError])
+
+      const loadTrash = React.useCallback(async ({ cursor = '', append = false } = {}) => {
+        setBusy(true)
+        if (!append) setBanner(null)
+        try {
+          const params = new URLSearchParams()
+          if (cursor) params.set('cursor', cursor)
+          const res = await fetchDriveJson(`${DRIVE_TRASH_ROUTE}${params.toString() ? `?${params.toString()}` : ''}`)
+          if (!mountedRef.current) return
+          setSignedOut(false)
+          const nextItems = Array.isArray(res.items) ? res.items : []
+          setTrashItems((prev) => (append ? [...prev, ...nextItems] : nextItems))
+          setTrashCursor(res.nextPageCursor || '')
+        } catch (error) {
+          handleApiError(error)
+        } finally {
+          if (mountedRef.current) setBusy(false)
+        }
+      }, [handleApiError])
+
+      React.useEffect(() => {
+        void loadQuota()
+        void loadFolder({ fileId: '/', name: '', path: '/' }, { sort: 'updated_at' })
+      }, [loadQuota, loadFolder])
+
+      const switchTab = React.useCallback((next) => {
+        setSubTab(next)
+        setBanner(null)
+        if (next === 'files') void loadFolder(currentFolder)
+        if (next === 'shares') void loadShares(shareKind)
+        if (next === 'trash') void loadTrash()
+      }, [currentFolder, loadFolder, loadShares, loadTrash, shareKind])
+
+      const refreshCurrent = React.useCallback(() => {
+        void loadQuota()
+        if (subTab === 'files') void loadFolder(currentFolder)
+        else if (subTab === 'shares') void loadShares(shareKind)
+        else void loadTrash()
+      }, [subTab, currentFolder, shareKind, loadQuota, loadFolder, loadShares, loadTrash])
+
+      const openFolder = React.useCallback((item) => {
+        const nextPath = item.path || (currentFolder.path === '/' ? `/${item.name}` : `${currentFolder.path}/${item.name}`)
+        const nextCrumb = { fileId: item.fileId, name: item.name, path: nextPath }
+        setCrumbs((prev) => [...prev, nextCrumb])
+        setRenameTarget(null)
+        setShareTarget(null)
+        setShareResult(null)
+        void loadFolder(nextCrumb)
+      }, [currentFolder, loadFolder])
+
+      const jumpToCrumb = React.useCallback((index) => {
+        const next = crumbs.slice(0, index + 1)
+        const target = next[next.length - 1] || { fileId: '/', name: '', path: '/' }
+        setCrumbs(next)
+        setRenameTarget(null)
+        setShareTarget(null)
+        void loadFolder(target)
+      }, [crumbs, loadFolder])
+
+      const runSearch = React.useCallback(async () => {
+        const q = searchInput.trim()
+        if (!q) {
+          void loadFolder(currentFolder)
+          return
+        }
+        setBusy(true)
+        setBanner(null)
+        try {
+          const params = new URLSearchParams({ q })
+          if (currentFolder.fileId) params.set('fileId', currentFolder.fileId)
+          else params.set('path', currentFolder.path || '/')
+          const res = await fetchDriveJson(`${DRIVE_SEARCH_ROUTE}?${params.toString()}`)
+          if (!mountedRef.current) return
+          setItems(Array.isArray(res.matches) ? res.matches : [])
+          setNextCursor('')
+          setSearchState({ query: res.query || q, scannedDirs: res.scannedDirs || 0 })
+        } catch (error) {
+          handleApiError(error)
+        } finally {
+          if (mountedRef.current) setBusy(false)
+        }
+      }, [searchInput, currentFolder, loadFolder, handleApiError])
+
+      const runAction = React.useCallback(async (payload, onDone) => {
+        setBusy(true)
+        setBanner(null)
+        try {
+          const res = await fetchDriveJson(DRIVE_ACTION_ROUTE, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload),
+          })
+          if (!mountedRef.current) return
+          setBanner({ kind: 'ok', text: t('driveActionDone') })
+          if (typeof onDone === 'function') onDone(res)
+        } catch (error) {
+          handleApiError(error)
+        } finally {
+          if (mountedRef.current) setBusy(false)
+        }
+      }, [handleApiError, t])
+
+      const handleDownload = React.useCallback(async (item, copyOnly = false) => {
+        setBusy(true)
+        setBanner(null)
+        try {
+          const res = await fetchDriveJson(`${DRIVE_LINK_ROUTE}?fileId=${encodeURIComponent(item.fileId)}`)
+          if (!mountedRef.current) return
+          if (copyOnly) {
+            await copyPlainText(res.url)
+            setBanner({ kind: 'ok', text: t('driveCopied') })
+          } else {
+            const anchor = document.createElement('a')
+            anchor.href = res.url
+            anchor.target = '_blank'
+            anchor.rel = 'noopener noreferrer'
+            anchor.download = item.name || ''
+            document.body.appendChild(anchor)
+            anchor.click()
+            document.body.removeChild(anchor)
+          }
+        } catch (error) {
+          handleApiError(error)
+        } finally {
+          if (mountedRef.current) setBusy(false)
+        }
+      }, [handleApiError, t])
+
+      const handleUploadFiles = React.useCallback(async (fileList) => {
+        const list = Array.from(fileList || [])
+        if (!list.length) return
+        setBusy(true)
+        setBanner(null)
+        try {
+          for (let i = 0; i < list.length; i += 1) {
+            const file = list[i]
+            if (mountedRef.current) setUploadProgress({ current: i + 1, total: list.length })
+            const buffer = await file.arrayBuffer()
+            await fetchDriveJson(DRIVE_UPLOAD_ROUTE, {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/octet-stream',
+                'x-mcloud-filename': encodeURIComponent(file.name),
+                'x-mcloud-parent-id': encodeURIComponent(currentFolder.fileId || '/'),
+                'x-mcloud-remote-dir': encodeURIComponent(currentFolder.path || '/'),
+              },
+              body: buffer,
+            })
+          }
+          if (!mountedRef.current) return
+          setBanner({ kind: 'ok', text: t('driveActionDone') })
+          await loadQuota()
+          await loadFolder(currentFolder)
+        } catch (error) {
+          handleApiError(error)
+        } finally {
+          if (mountedRef.current) {
+            setUploadProgress(null)
+            setBusy(false)
+          }
+          if (fileInputRef.current) fileInputRef.current.value = ''
+        }
+      }, [currentFolder, loadFolder, loadQuota, handleApiError, t])
+
+      const handleCreateFolder = React.useCallback(async () => {
+        const name = mkdirName.trim()
+        if (!name) return
+        await runAction({ op: 'mkdir', name, parentFileId: currentFolder.fileId || '/' }, () => {
+          setMkdirOpen(false)
+          setMkdirName('')
+          void loadFolder(currentFolder)
+        })
+      }, [mkdirName, currentFolder, runAction, loadFolder])
+
+      const handleRenameSubmit = React.useCallback(async () => {
+        const name = renameDraft.trim()
+        if (!renameTarget || !name) return
+        await runAction({ op: 'rename', fileId: renameTarget.fileId, name }, () => {
+          setRenameTarget(null)
+          setRenameDraft('')
+          void loadFolder(currentFolder)
+        })
+      }, [renameTarget, renameDraft, currentFolder, runAction, loadFolder])
+
+      const handleShareSubmit = React.useCallback(async () => {
+        if (!shareTarget) return
+        const payload = {
+          op: 'share_create',
+          name: shareName.trim() || shareTarget.name,
+          encrypted: shareEncrypt,
+          expiresDays: Number(shareExpiry) || 0,
+          ...(shareTarget.type === 'folder'
+            ? { folderIds: [shareTarget.fileId] }
+            : { fileIds: [shareTarget.fileId] }),
+        }
+        await runAction(payload, (res) => {
+          setShareResult(res)
+          setShareTarget(null)
+        })
+      }, [shareTarget, shareName, shareEncrypt, shareExpiry, runAction])
+
+      const quotaCard = quota
+        ? h('div', { className: 'mcloud-drive-quota' },
+          h('div', { className: 'mcloud-drive-quota-bar' },
+            h('div', { className: 'mcloud-drive-quota-fill', style: { width: `${Math.min(100, Math.max(0, Number(quota.usedPercent) || 0))}%` } })),
+          h('div', { className: 'mcloud-drive-quota-label' },
+            fill(t('driveQuotaText'), { used: quota.usedText, total: quota.totalText, free: quota.freeText })))
+        : null
+
+      const header = h('div', { className: 'mcloud-drive-header' },
+        h('div', null,
+          h('div', { className: 'mcloud-drive-title-row' },
+            h(NavIcon, { size: 20, active: true }),
+            h('h1', { className: 'mcloud-drive-title' }, t('drivePanelTitle')),
+            readOnly ? h('span', { className: 'mcloud-drive-badge mcloud-drive-badge-warn' }, t('driveReadOnlyBadge')) : null),
+          h('p', { className: 'mcloud-drive-subtitle' }, t('drivePanelSubtitle'))),
+        quotaCard)
+
+      if (signedOut) {
+        return h('div', { className: 'mcloud-drive-page' },
+          header,
+          h('div', { className: 'mcloud-drive-table-wrap' },
+            h('div', { className: 'mcloud-drive-empty' },
+              h('p', null, t('driveNeedSignIn')),
+              h('button', { type: 'button', className: 'mcloud-drive-btn', onClick: refreshCurrent }, t('driveRefresh')))))
+      }
+
+      const navBar = h('div', { className: 'mcloud-drive-bar' },
+        h('div', { className: 'mcloud-drive-subtabs', role: 'tablist' },
+          h('button', { type: 'button', role: 'tab', 'aria-selected': subTab === 'files', className: `mcloud-drive-subtab${subTab === 'files' ? ' mcloud-drive-subtab-active' : ''}`, onClick: () => switchTab('files') }, t('driveTabFiles')),
+          h('button', { type: 'button', role: 'tab', 'aria-selected': subTab === 'shares', className: `mcloud-drive-subtab${subTab === 'shares' ? ' mcloud-drive-subtab-active' : ''}`, onClick: () => switchTab('shares') }, t('driveTabShares')),
+          h('button', { type: 'button', role: 'tab', 'aria-selected': subTab === 'trash', className: `mcloud-drive-subtab${subTab === 'trash' ? ' mcloud-drive-subtab-active' : ''}`, onClick: () => switchTab('trash') }, t('driveTabTrash'))),
+        h('div', { className: 'mcloud-drive-toolbar' },
+          subTab === 'files'
+            ? h(React.Fragment, null,
+              h('input', {
+                ref: fileInputRef,
+                type: 'file',
+                multiple: true,
+                style: { display: 'none' },
+                onChange: (event) => void handleUploadFiles(event.target.files),
+              }),
+              h('button', {
+                type: 'button',
+                className: 'mcloud-drive-btn mcloud-drive-btn-primary',
+                disabled: busy || readOnly,
+                onClick: () => fileInputRef.current?.click(),
+              }, uploadProgress ? fill(t('driveUploading'), uploadProgress) : t('driveUpload')),
+              h('button', {
+                type: 'button',
+                className: 'mcloud-drive-btn',
+                disabled: busy || readOnly,
+                onClick: () => { setMkdirOpen((v) => !v); setMkdirName('') },
+              }, t('driveNewFolder')),
+              h('select', {
+                className: 'mcloud-drive-select',
+                value: orderBy,
+                disabled: busy,
+                onChange: (event) => {
+                  const nextSort = event.target.value
+                  setOrderBy(nextSort)
+                  void loadFolder(currentFolder, { sort: nextSort })
+                },
+              },
+              h('option', { value: 'updated_at' }, t('driveSortUpdated')),
+              h('option', { value: 'name' }, t('driveSortName')),
+              h('option', { value: 'size' }, t('driveSortSize'))))
+            : null,
+          subTab === 'shares'
+            ? h('div', { className: 'mcloud-drive-subtabs' },
+              h('button', { type: 'button', className: `mcloud-drive-subtab${shareKind === 'sent' ? ' mcloud-drive-subtab-active' : ''}`, onClick: () => { setShareKind('sent'); void loadShares('sent') } }, t('driveShareSent')),
+              h('button', { type: 'button', className: `mcloud-drive-subtab${shareKind === 'received' ? ' mcloud-drive-subtab-active' : ''}`, onClick: () => { setShareKind('received'); void loadShares('received') } }, t('driveShareReceived')))
+            : null,
+          h('button', { type: 'button', className: 'mcloud-drive-btn', disabled: busy, onClick: refreshCurrent }, t('driveRefresh'))))
+
+      const bannerNode = banner
+        ? h('p', { className: `mcloud-drive-banner${banner.kind === 'ok' ? ' mcloud-drive-banner-ok' : banner.kind === 'error' ? ' mcloud-drive-banner-err' : ''}`, role: 'status' }, banner.text)
+        : null
+
+      const filesToolbar = subTab === 'files'
+        ? h('div', { className: 'mcloud-drive-bar' },
+          h('div', { className: 'mcloud-drive-crumbs' },
+            crumbs.length > 1
+              ? h('button', { type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-sm', disabled: busy, onClick: () => jumpToCrumb(crumbs.length - 2) }, t('driveBack'))
+              : null,
+            crumbs.map((crumb, idx) => h(React.Fragment, { key: `${crumb.fileId}:${idx}` },
+              idx > 0 ? h('span', { className: 'mcloud-drive-crumb-sep' }, '/') : null,
+              h('button', {
+                type: 'button',
+                className: `mcloud-drive-crumb${idx === crumbs.length - 1 ? ' mcloud-drive-crumb-current' : ''}`,
+                onClick: () => jumpToCrumb(idx),
+              }, idx === 0 ? t('driveRootName') : crumb.name)))),
+          h('div', { className: 'mcloud-drive-search' },
+            h('input', {
+              className: 'mcloud-drive-input',
+              type: 'text',
+              value: searchInput,
+              placeholder: t('driveSearchPlaceholder'),
+              onChange: (event) => setSearchInput(event.target.value),
+              onKeyDown: (event) => { if (event.key === 'Enter') void runSearch() },
+            }),
+            h('button', { type: 'button', className: 'mcloud-drive-btn', disabled: busy, onClick: () => void runSearch() }, t('driveSearchBtn')),
+            searchState
+              ? h('button', { type: 'button', className: 'mcloud-drive-btn', disabled: busy, onClick: () => { setSearchInput(''); void loadFolder(currentFolder) } }, t('driveSearchClear'))
+              : null))
+        : null
+
+      const mkdirCard = subTab === 'files' && mkdirOpen
+        ? h('div', { className: 'mcloud-drive-inline-card' },
+          h('div', { className: 'mcloud-drive-inline-row' },
+            h('input', {
+              className: 'mcloud-drive-input',
+              type: 'text',
+              value: mkdirName,
+              placeholder: t('driveNewFolderPlaceholder'),
+              onChange: (event) => setMkdirName(event.target.value),
+              onKeyDown: (event) => { if (event.key === 'Enter') void handleCreateFolder() },
+            }),
+            h('button', { type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-primary', disabled: busy || !mkdirName.trim(), onClick: () => void handleCreateFolder() }, t('driveCreateConfirm')),
+            h('button', { type: 'button', className: 'mcloud-drive-btn', onClick: () => setMkdirOpen(false) }, t('driveCancel'))))
+        : null
+
+      const renameCard = subTab === 'files' && renameTarget
+        ? h('div', { className: 'mcloud-drive-inline-card' },
+          h('div', { className: 'mcloud-drive-inline-row' },
+            h('span', { className: 'mcloud-drive-inline-title' }, fill(t('driveRenamePrompt'), { name: renameTarget.name })),
+            h('input', {
+              className: 'mcloud-drive-input',
+              type: 'text',
+              value: renameDraft,
+              onChange: (event) => setRenameDraft(event.target.value),
+              onKeyDown: (event) => { if (event.key === 'Enter') void handleRenameSubmit() },
+            }),
+            h('button', { type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-primary', disabled: busy || !renameDraft.trim(), onClick: () => void handleRenameSubmit() }, t('driveRenameConfirm')),
+            h('button', { type: 'button', className: 'mcloud-drive-btn', onClick: () => setRenameTarget(null) }, t('driveCancel'))))
+        : null
+
+      const shareFormCard = subTab === 'files' && shareTarget
+        ? h('div', { className: 'mcloud-drive-inline-card' },
+          h('p', { className: 'mcloud-drive-inline-title' }, fill(t('driveShareTitle'), { name: shareTarget.name })),
+          h('div', { className: 'mcloud-drive-inline-row' },
+            h('input', {
+              className: 'mcloud-drive-input',
+              type: 'text',
+              value: shareName,
+              placeholder: t('driveShareNamePlaceholder'),
+              onChange: (event) => setShareName(event.target.value),
+            }),
+            h('select', {
+              className: 'mcloud-drive-select',
+              value: String(shareExpiry),
+              onChange: (event) => setShareExpiry(Number(event.target.value)),
+            },
+            h('option', { value: '0' }, t('driveSharePerm')),
+            h('option', { value: '7' }, t('driveShareSeven')),
+            h('option', { value: '1' }, t('driveShareOne'))),
+            h('label', { className: 'mcloud-credits-check' },
+              h('input', { type: 'checkbox', checked: shareEncrypt, onChange: (event) => setShareEncrypt(event.target.checked) }),
+              h('span', null, t('driveShareEncrypt'))),
+            h('button', { type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-primary', disabled: busy, onClick: () => void handleShareSubmit() }, t('driveShareCreateBtn')),
+            h('button', { type: 'button', className: 'mcloud-drive-btn', onClick: () => setShareTarget(null) }, t('driveCancel'))))
+        : null
+
+      const shareResultCard = subTab === 'files' && shareResult
+        ? h('div', { className: 'mcloud-drive-inline-card' },
+          h('div', { className: 'mcloud-drive-inline-row' },
+            h('span', { className: 'mcloud-drive-inline-title' }, t('driveShareResultTitle')),
+            shareResult.passwd ? h('span', { className: 'mcloud-drive-badge mcloud-drive-badge-ok' }, fill(t('driveShareCodeLabel'), { code: shareResult.passwd })) : null),
+          h('div', { className: 'mcloud-drive-inline-row' },
+            h('span', { className: 'mcloud-drive-share-link' }, shareResult.url || shareResult.linkId),
+            h('button', {
+              type: 'button',
+              className: 'mcloud-drive-btn mcloud-drive-btn-sm mcloud-drive-btn-primary',
+              onClick: () => void copyPlainText(shareResult.passwd ? `${shareResult.url} 提取码: ${shareResult.passwd}` : shareResult.url).then(() => setBanner({ kind: 'ok', text: t('driveCopied') })),
+            }, t('driveActCopy')),
+            h('button', { type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-sm', onClick: () => setShareResult(null) }, t('driveCancel'))))
+        : null
+
+      let tableBody = null
+      if (subTab === 'files') {
+        tableBody = h('div', { className: 'mcloud-drive-table-wrap' },
+          searchState
+            ? h('p', { className: 'mcloud-drive-banner', style: { border: 'none', borderBottom: '1px solid var(--dsw-alias-border-l2)', borderRadius: 0 } },
+              fill(t('driveSearchSummary'), { query: searchState.query, count: items.length, dirs: searchState.scannedDirs }))
+            : null,
+          busy && items.length === 0
+            ? h('div', { className: 'mcloud-drive-empty' }, t('driveLoadingList'))
+            : items.length === 0
+              ? h('div', { className: 'mcloud-drive-empty' }, searchState ? t('driveEmptySearch') : t('driveEmptyFolder'))
+              : h('table', { className: 'mcloud-drive-table' },
+                h('thead', null,
+                  h('tr', null,
+                    h('th', null, t('driveColName')),
+                    h('th', null, t('driveColSize')),
+                    h('th', null, t('driveColUpdated')),
+                    h('th', null, t('driveColActions')))),
+                h('tbody', null, items.map((item) => h('tr', { key: item.fileId },
+                  h('td', null,
+                    h('div', { className: 'mcloud-drive-name-cell' },
+                      h('span', { 'aria-hidden': true }, item.type === 'folder' ? '📁' : '📄'),
+                      h('div', { style: { minWidth: 0, flex: 1 } },
+                        item.type === 'folder'
+                          ? h('button', { type: 'button', className: 'mcloud-drive-name-btn', onClick: () => openFolder(item) }, item.name)
+                          : h('span', { className: 'mcloud-drive-name-text', title: item.name }, item.name),
+                        searchState && item.path ? h('span', { className: 'mcloud-drive-path-sub' }, item.path) : null))),
+                  h('td', null, item.type === 'folder' ? '—' : formatDriveSize(item.size)),
+                  h('td', null, formatShortTime(item.updatedAt || item.createdAt)),
+                  h('td', null,
+                    h('div', { className: 'mcloud-drive-row-actions' },
+                      item.type === 'folder'
+                        ? h('button', { type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-sm', onClick: () => openFolder(item) }, t('driveActOpen'))
+                        : h(React.Fragment, null,
+                          h('button', { type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-sm', disabled: busy, onClick: () => void handleDownload(item, false) }, t('driveActDownload')),
+                          h('button', { type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-sm', disabled: busy, onClick: () => void handleDownload(item, true) }, t('driveActCopyLink'))),
+                      h('button', {
+                        type: 'button',
+                        className: 'mcloud-drive-btn mcloud-drive-btn-sm',
+                        disabled: busy || readOnly,
+                        onClick: () => { setShareTarget(item); setShareName(item.name); setShareResult(null) },
+                      }, t('driveActShare')),
+                      h('button', {
+                        type: 'button',
+                        className: 'mcloud-drive-btn mcloud-drive-btn-sm',
+                        disabled: busy || readOnly,
+                        onClick: () => { setRenameTarget(item); setRenameDraft(item.name) },
+                      }, t('driveActRename')),
+                      h('button', {
+                        type: 'button',
+                        className: 'mcloud-drive-btn mcloud-drive-btn-sm mcloud-drive-btn-danger',
+                        disabled: busy || readOnly,
+                        onClick: () => void runAction({ op: 'trash', fileIds: [item.fileId] }, () => { void loadFolder(currentFolder); void loadQuota() }),
+                      }, t('driveActTrash')))))))),
+          nextCursor
+            ? h('div', { className: 'mcloud-drive-footer' },
+              h('button', { type: 'button', className: 'mcloud-drive-btn', disabled: busy, onClick: () => void loadFolder(currentFolder, { cursor: nextCursor, append: true }) }, t('driveLoadMore')))
+            : null)
+      } else if (subTab === 'shares') {
+        tableBody = h('div', { className: 'mcloud-drive-table-wrap' },
+          busy && shares.length === 0
+            ? h('div', { className: 'mcloud-drive-empty' }, t('driveLoadingList'))
+            : shares.length === 0
+              ? h('div', { className: 'mcloud-drive-empty' }, t('driveShareEmpty'))
+              : h('table', { className: 'mcloud-drive-table' },
+                h('thead', null,
+                  h('tr', null,
+                    h('th', null, t('driveColName')),
+                    h('th', null, t('driveShareExpiry')),
+                    h('th', null, t('driveColActions')))),
+                h('tbody', null, shares.map((share) => h('tr', { key: share.linkId },
+                  h('td', null,
+                    h('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
+                      h('div', { className: 'mcloud-drive-inline-row' },
+                        h('span', { className: 'mcloud-drive-name-text' }, share.name || share.linkId),
+                        h('span', { className: `mcloud-drive-badge ${share.invalid ? 'mcloud-drive-badge-err' : 'mcloud-drive-badge-ok'}` }, share.invalid ? t('driveShareInvalid') : t('driveShareValid')),
+                        share.passwd ? h('span', { className: 'mcloud-drive-badge' }, fill(t('driveShareCodeLabel'), { code: share.passwd })) : null),
+                      h('span', { className: 'mcloud-drive-share-link' }, share.url),
+                      h('span', { className: 'mcloud-drive-path-sub' }, fill(t('driveShareStats'), { views: share.browsing, downloads: share.downloads, saves: share.saves })))),
+                  h('td', null, formatShortTime(share.expiresAt || share.createdAt)),
+                  h('td', null,
+                    h('div', { className: 'mcloud-drive-row-actions' },
+                      h('button', {
+                        type: 'button',
+                        className: 'mcloud-drive-btn mcloud-drive-btn-sm',
+                        onClick: () => void copyPlainText(share.passwd ? `${share.url} 提取码: ${share.passwd}` : share.url).then(() => setBanner({ kind: 'ok', text: t('driveCopied') })),
+                      }, t('driveActCopy')),
+                      shareKind === 'sent'
+                        ? h('button', {
+                          type: 'button',
+                          className: 'mcloud-drive-btn mcloud-drive-btn-sm mcloud-drive-btn-danger',
+                          disabled: busy || readOnly,
+                          onClick: () => void runAction({ op: 'share_cancel', linkIds: [share.linkId] }, () => { void loadShares(shareKind) }),
+                        }, t('driveActCancelShare'))
+                        : null)))))))  
+      } else {
+        tableBody = h('div', { className: 'mcloud-drive-table-wrap' },
+          h('p', { className: 'mcloud-drive-banner', style: { border: 'none', borderBottom: '1px solid var(--dsw-alias-border-l2)', borderRadius: 0 } }, t('driveTrashNote')),
+          busy && trashItems.length === 0
+            ? h('div', { className: 'mcloud-drive-empty' }, t('driveLoadingList'))
+            : trashItems.length === 0
+              ? h('div', { className: 'mcloud-drive-empty' }, t('driveTrashEmpty'))
+              : h('table', { className: 'mcloud-drive-table' },
+                h('thead', null,
+                  h('tr', null,
+                    h('th', null, t('driveColName')),
+                    h('th', null, t('driveColSize')),
+                    h('th', null, t('driveColUpdated')),
+                    h('th', null, t('driveColActions')))),
+                h('tbody', null, trashItems.map((item) => h('tr', { key: item.fileId },
+                  h('td', null,
+                    h('div', { className: 'mcloud-drive-name-cell' },
+                      h('span', { 'aria-hidden': true }, item.type === 'folder' ? '📁' : '📄'),
+                      h('span', { className: 'mcloud-drive-name-text' }, item.name),
+                      item.remainingDays !== null ? h('span', { className: 'mcloud-drive-badge' }, fill(t('driveTrashRemain'), { days: item.remainingDays })) : null)),
+                  h('td', null, item.type === 'folder' ? '—' : formatDriveSize(item.size)),
+                  h('td', null, formatShortTime(item.trashedAt)),
+                  h('td', null,
+                    h('button', {
+                      type: 'button',
+                      className: 'mcloud-drive-btn mcloud-drive-btn-sm mcloud-drive-btn-primary',
+                      disabled: busy || readOnly,
+                      onClick: () => void runAction({ op: 'restore', fileIds: [item.fileId] }, () => { void loadTrash(); void loadQuota() }),
+                    }, t('driveActRestore'))))))),
+          trashCursor
+            ? h('div', { className: 'mcloud-drive-footer' },
+              h('button', { type: 'button', className: 'mcloud-drive-btn', disabled: busy, onClick: () => void loadTrash({ cursor: trashCursor, append: true }) }, t('driveLoadMore')))
+            : null)
+      }
+
+      return h('div', { className: 'mcloud-drive-page' },
+        header,
+        navBar,
+        filesToolbar,
+        mkdirCard,
+        renameCard,
+        shareFormCard,
+        shareResultCard,
+        bannerNode,
+        tableBody)
+    }
+
     function createInjector(ctx, t) {
       return () => ({
         t,
         get remote() {
           return ctx.remote
         },
+        openDrivePanel: () => ctx.get?.('layout')?.selectPanel?.(DRIVE_PANEL_ID),
       })
     }
 
@@ -1101,6 +2074,20 @@ window.__ModuleLoader__.load({
           name: 'conversation.composer.dock', id: 'mcloud-credits', order: 30, locale: LOCALE_NAMESPACE,
           inject: () => ({ t, zone: 'dock' }),
         }, CreditDock))
+
+        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+          name: 'sidebar.panellist',
+          id: DRIVE_PANEL_ID,
+          order: 35,
+          label: () => boundT('drivePanelNav'),
+        }, NavIcon))
+
+        ctx.slots.inject('main', () => ctx.slots.register({
+          name: 'main',
+          key: DRIVE_PANEL_ID,
+          locale: LOCALE_NAMESPACE,
+          inject: () => ({ t }),
+        }, (props) => h(React.Fragment, null, h(DrivePanelStyles), h(DriveBrowserPanel, props))))
       },
     }
   },

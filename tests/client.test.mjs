@@ -139,10 +139,9 @@ test('the card registers a section and its icon under one id', () => {
     remote: { credentials: {} },
   }
   module.apply(ctx)
-  const ids = registrations.map((entry) => entry.options.id)
-  // settings.section + settings.section.icon share one id; the two composer
-  // docks (left slot + dock slot) add their own ids.
-  assert.equal(ids.length, 4, 'settings section/icon plus two composer docks should register')
-  assert.equal(ids.filter((id) => id === ids[0]).length, 2, 'the section and its icon must share one id')
-  assert.equal(new Set(ids).size, 3, 'composer docks use their own ids')
+  const bySlot = Object.fromEntries(registrations.map((entry) => [entry.options.name, entry.options]))
+  // settings.section + settings.section.icon, 2 composer docks, sidebar.panellist + main.
+  assert.equal(registrations.length, 6, 'settings section/icon, two composer docks, and drive panel/sidebar should register')
+  assert.equal(bySlot['settings.section'].id, bySlot['settings.section.icon'].id, 'the section and its icon must share one id')
+  assert.equal(bySlot['sidebar.panellist'].id, bySlot.main.key, 'the drive sidebar entry id must match the main panel key')
 })
