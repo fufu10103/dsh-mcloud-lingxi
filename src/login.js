@@ -339,16 +339,24 @@ async function readDebuggerEndpoint(profile, hasExited) {
   }
 }
 
-/** The 139.com pages this window has open, login page first. */
+function is139Hostname(hostname) {
+  const host = String(hostname ?? '').trim().replace(/^\.+/, '').toLowerCase()
+  return host === '139.com' || host.endsWith('.139.com')
+}
+
+/** The 139.com pages this window has open (non-139 pages are never probed). */
 async function pageTargets(port) {
   try {
     const response = await fetch(`http://${LOOPBACK_HOST}:${port}/json/list`)
     const targets = await response.json()
-    const pages = (targets || []).filter((target) => target.type === 'page' && target.webSocketDebuggerUrl)
-    return [
-      ...pages.filter((target) => /139\.com/.test(target.url || '')),
-      ...pages.filter((target) => !/139\.com/.test(target.url || '')),
-    ]
+    return (targets || []).filter((target) => {
+      if (target?.type !== 'page' || !target.webSocketDebuggerUrl) return false
+      try {
+        return is139Hostname(new URL(String(target.url || '')).hostname)
+      } catch {
+        return false
+      }
+    })
   } catch {
     return []
   }
@@ -505,6 +513,17 @@ export async function startBrowserLogin({
    * where a signal is advisory: there the browser's own child processes would
    * otherwise keep the profile directory open and the cleanup below would fail.
    */
+  const cleanupProfile = (attempt = 0) => {
+    try {
+      rmSync(profile, { recursive: true, force: true })
+    } catch {
+      if (attempt < 3) {
+        const retry = setTimeout(() => cleanupProfile(attempt + 1), 1000)
+        retry.unref?.()
+      }
+    }
+  }
+
   const stopWindow = () => {
     try {
       browserProcess.kill('SIGTERM')
@@ -512,25 +531,25 @@ export async function startBrowserLogin({
       /* already gone */
     }
     const forceExit = setTimeout(() => {
-      if (exited) return
+      if (exited) {
+        cleanupProfile()
+        return
+      }
       try {
         if (process.platform === 'win32' && browserProcess.pid) {
-          spawn('taskkill', ['/PID', String(browserProcess.pid), '/T', '/F'], { stdio: 'ignore' })
+          const killer = spawn('taskkill', ['/PID', String(browserProcess.pid), '/T', '/F'], { stdio: 'ignore' })
+          killer.on('exit', () => cleanupProfile())
+          killer.on('error', () => cleanupProfile())
         } else {
           browserProcess.kill('SIGKILL')
+          const afterKill = setTimeout(() => cleanupProfile(), 500)
+          afterKill.unref?.()
         }
       } catch {
-        /* already gone */
+        cleanupProfile()
       }
     }, 1500)
     forceExit.unref?.()
-    setTimeout(() => {
-      try {
-        rmSync(profile, { recursive: true, force: true })
-      } catch {
-        /* best effort */
-      }
-    }, 1500)
   }
 
   let port
@@ -607,7 +626,7 @@ export async function startBrowserLogin({
         try {
           const { cookies } = await browserClient.call('Storage.getCookies', {})
           const jar = (cookies || [])
-            .filter((cookie) => String(cookie.domain || '').includes('139.com'))
+            .filter((cookie) => is139Hostname(cookie.domain))
             .map((cookie) => `${cookie.name}=${cookie.value}`)
             .join('; ')
           candidates.push(...credentialCandidatesFromProbe({ cookie: jar }))

@@ -12,6 +12,8 @@
  * more than one cloud disk account.
  */
 
+import { createHash } from 'node:crypto'
+
 import { UpstreamError, fetchUserId, getAccountConfig, getAgentEntry, switchModel } from './wire.js'
 import { looksMultimodal, visionFieldSupported } from './vision.js'
 
@@ -82,7 +84,7 @@ function recall(cache, key) {
  * on one host, and one token is one account even across a restart.
  */
 function cacheKeyOf(authorization) {
-  return String(authorization ?? '')
+  return createHash('sha256').update(String(authorization ?? '')).digest('hex').slice(0, 32)
 }
 
 /**
@@ -107,7 +109,7 @@ export function fallbackModels() {
 
 /** Resolve and cache the account's `userDomainId`. */
 export async function ensureUserId({ authorization, signal, fetchImpl = fetch }) {
-  const key = String(authorization ?? '')
+  const key = cacheKeyOf(authorization)
   const cached = recall(userIdCache, key)
   if (cached !== undefined) return cached
   const userId = await fetchUserId({ authorization, signal, fetchImpl })
@@ -122,7 +124,7 @@ export async function ensureUserId({ authorization, signal, fetchImpl = fetch })
  * @returns every model this account may switch to, chat models first.
  */
 export async function accountModels({ authorization, signal, fetchImpl = fetch }) {
-  const key = String(authorization ?? '')
+  const key = cacheKeyOf(authorization)
   const cached = recall(catalogCache, key)
   if (cached) return cached
 
@@ -203,7 +205,7 @@ export async function resolveModelCode({ authorization, model, signal, fetchImpl
  * @returns whether a switch request was made.
  */
 export async function ensureActiveModel({ authorization, modelCode, thinking, signal, fetchImpl = fetch }) {
-  const key = String(authorization ?? '')
+  const key = cacheKeyOf(authorization)
   if (recall(activeModelCache, key) === modelCode) return false
   const userId = await ensureUserId({ authorization, signal, fetchImpl })
   await switchModel({ authorization, userId, modelType: modelCode, thinking, signal, fetchImpl })
@@ -212,18 +214,15 @@ export async function ensureActiveModel({ authorization, modelCode, thinking, si
 }
 
 /**
- * Record the model an answer actually came from.
- *
- * This is the only trustworthy evidence: the switch reply is an acknowledgement,
- * not proof. Writing the observed model keeps the cache aligned with reality, so
- * a switch that silently failed is retried on the next turn instead of being
- * remembered as done.
+ * Refresh a confirmed selection only if it is still current. An earlier SSE
+ * may finish after another turn switched models or the account was forgotten.
  *
  * @param options the credential and the `modelType` the stream reported.
  */
 export function observeActiveModel({ authorization, modelCode }) {
   if (!modelCode) return
-  remember(activeModelCache, String(authorization ?? ''), modelCode)
+  const key = cacheKeyOf(authorization)
+  if (recall(activeModelCache, key) === modelCode) remember(activeModelCache, key, modelCode)
 }
 
 /**
@@ -235,7 +234,7 @@ export function observeActiveModel({ authorization, modelCode }) {
 const accountQueues = new Map()
 
 export function runAccountExclusive(authorization, task) {
-  const key = String(authorization ?? '')
+  const key = cacheKeyOf(authorization)
   const previous = accountQueues.get(key) ?? Promise.resolve()
   const next = previous.then(task, task)
   const settled = next.then(() => {}, () => {})

@@ -9,8 +9,8 @@
  *
  * Three of the gateway's behaviours are visible in this file.
  *
- * The **model is account state**, so a turn that needs a different model runs
- * through a per-account queue and is confirmed on the answer itself.
+ * The **model is account state**, so each model selection and chat request
+ * share a per-account queue until the gateway returns response headers.
  *
  * The stream **can fail inside HTTP 200**, so every frame is inspected for
  * `success:false` and the turn is reported as an error even though the socket
@@ -256,20 +256,25 @@ async function* runTurn({ authorization, options, modelCode, thinking, modelInfo
     let response
     try {
       const userId = await ensureUserId({ authorization, signal: options.signal })
-      await runAccountExclusive(authorization, () =>
-        ensureActiveModel({ authorization, modelCode, thinking, signal: options.signal }))
-      ;({ response } = await postChat({
-        authorization,
-        userId,
-        sessionId: upstreamSessionId,
-        dialogue: dialogueText,
-        prompt: promptText,
-        thinking,
-        // The app's own default is on, and a search citation costs nothing here.
-        webSearch: true,
-        attachment,
-        signal: options.signal,
-      }))
+      // Chat has no model field. Hold the account until fetch resolves with
+      // the headers, but let the SSE bodies stream concurrently.
+      response = await runAccountExclusive(authorization, async () => {
+        if (options.signal?.aborted) throw failure('请求已取消', 'ABORTED')
+        await ensureActiveModel({ authorization, modelCode, thinking, signal: options.signal })
+        const opened = await postChat({
+          authorization,
+          userId,
+          sessionId: upstreamSessionId,
+          dialogue: dialogueText,
+          prompt: promptText,
+          thinking,
+          // The app's own default is on, and a search citation costs nothing here.
+          webSearch: true,
+          attachment,
+          signal: options.signal,
+        })
+        return opened.response
+      })
     } catch (error) {
       const normalized = normalizeUpstreamError(error)
       // A gateway hiccup must not cost the user their question; retry briefly.
@@ -426,13 +431,6 @@ async function* runTurn({ authorization, options, modelCode, thinking, modelInfo
       return
     }
 
-    // The answer names the model that actually ran. Recording it keeps the cache
-    // honest: a switch that answered 200 but did not take is corrected here, so
-    // the next turn tries again instead of assuming success.
-    //
-    // Only an answer that names a *known* model is trusted for this. An
-    // unfamiliar name would otherwise overwrite the cache with something the
-    // account does not serve, and every later turn would switch again.
     if (stream.model && stream.model === modelCode) {
       observeActiveModel({ authorization, modelCode: stream.model })
     }

@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 
 import { forgetAccount } from '../src/account.js'
+import { ENDPOINTS } from '../src/wire.js'
 import {
   calculateMcloudSign,
   cancelShareLinks,
@@ -126,6 +127,9 @@ function startFakeDriveServer() {
       }
       if (body.fileId === 'file-bin') {
         return json({ success: true, data: { cdnSwitch: false, url: `${serverUrl}/dl/bin` } })
+      }
+      if (body.fileId === 'file-xss') {
+        return json({ success: true, data: { cdnSwitch: false, url: 'javascript:alert(1)' } })
       }
       return json({ success: false, message: 'not found' }, 404)
     }
@@ -312,6 +316,20 @@ test('drive client covers quota, list, search, read, download, upload, recycle b
     assert.equal(downloaded.savedPath, dest)
     assert.equal(await readFile(dest, 'utf8'), 'Hello MCloud')
 
+    // Default download refuses to overwrite an existing file; overwrite: true allows it.
+    await assert.rejects(
+      () => downloadDriveFile({ authorization: auth, path: '/hello.txt', destPath: dest }),
+      /已存在/,
+    )
+    const overwritten = await downloadDriveFile({ authorization: auth, path: '/hello.txt', destPath: dest, overwrite: true })
+    assert.equal(overwritten.savedPath, dest)
+
+    // Unsafe URL schemes from upstream must be rejected.
+    await assert.rejects(
+      () => getDownloadUrl({ authorization: auth, fileId: 'file-xss' }),
+      /不安全/,
+    )
+
     const localNormal = join(workDir, 'upload.txt')
     await writeFile(localNormal, 'payload-123', 'utf8')
     const upNormal = await uploadDriveFile({ authorization: auth, localPath: localNormal, remoteDir: '/文档' })
@@ -355,10 +373,16 @@ test('drive client covers quota, list, search, read, download, upload, recycle b
     const restored = await restoreRecycleBinItems({ authorization: auth, fileIds: ['trash-1'] })
     assert.deepEqual(restored.restoredIds, ['trash-1'])
 
+    const defaults = await createShareLink({ authorization: auth, paths: ['/hello.txt'] })
+    assert.equal(defaults.expiresDays, 7)
+    assert.equal(defaults.passwd, '9x7k')
+    const defaultRequest = srv.calls.findLast((c) => c.url.endsWith('/getOutLink')).body.getOutLinkReq
+    assert.equal(defaultRequest.period, 7)
+    assert.equal(defaultRequest.encrypt, 1)
     const shared = await createShareLink({ authorization: auth, paths: ['/hello.txt', '/文档'], encrypted: true, expiresDays: 7 })
     assert.equal(shared.linkId, 'LinkAbc123456')
     assert.equal(shared.passwd, '9x7k')
-    const shareReqCall = srv.calls.find((c) => c.url.endsWith('/getOutLink'))
+    const shareReqCall = srv.calls.findLast((c) => c.url.endsWith('/getOutLink'))
     assert.deepEqual(shareReqCall.body.getOutLinkReq.coIDLst, ['file-hello'])
     assert.deepEqual(shareReqCall.body.getOutLinkReq.caIDLst, ['dir-docs'])
     assert.equal(shareReqCall.body.getOutLinkReq.commonAccountInfo.account, '13800138000')
@@ -410,6 +434,11 @@ test('drive tools follow DSH schema subset and enforce enabled/readOnly policies
   })
   const byName = Object.fromEntries(tools.map((t) => [t.name, t]))
 
+  // A tool parameter literally named `encrypted` makes some OpenAI-compatible
+  // relays fail the entire request with response.failed / upstream_error.
+  assert.ok('withExtractCode' in byName.mcloud_drive_share.parameters.properties)
+  assert.ok(!('encrypted' in byName.mcloud_drive_share.parameters.properties))
+
   try {
     for (const tool of tools) {
       assertDshSchema(tool.parameters, `${tool.name}.parameters`)
@@ -451,7 +480,13 @@ test('drive tools follow DSH schema subset and enforce enabled/readOnly policies
     policy = { enabled: true, readOnly: false }
     const restored = await byName.mcloud_drive_manage.execute({ action: 'restore', fileIds: ['trash-1'] }, { signal: new AbortController().signal })
     assert.deepEqual(restored.restoredIds, ['trash-1'])
-    const createdShare = await byName.mcloud_drive_share.execute({ action: 'create', path: '/hello.txt', encrypted: true, expiresDays: 7 }, { signal: new AbortController().signal })
+    const defaultShare = await byName.mcloud_drive_share.execute({ action: 'create', path: '/hello.txt' }, {})
+    assert.equal(defaultShare.expiresDays, 7)
+    assert.equal(defaultShare.passwd, '9x7k')
+    const explicitShare = await byName.mcloud_drive_share.execute({ action: 'create', path: '/hello.txt', withExtractCode: false, expiresDays: 0 }, {})
+    assert.equal(explicitShare.expiresDays, 0)
+    assert.equal(explicitShare.passwd, '')
+    const createdShare = await byName.mcloud_drive_share.execute({ action: 'create', path: '/hello.txt', withExtractCode: true, expiresDays: 7 }, { signal: new AbortController().signal })
     assert.equal(createdShare.linkId, 'LinkAbc123456')
     const cancelledShare = await byName.mcloud_drive_share.execute({ action: 'cancel', linkId: 'LinkAbc123456' }, { signal: new AbortController().signal })
     assert.deepEqual(cancelledShare.cancelledIds, ['LinkAbc123456'])
@@ -462,6 +497,40 @@ test('drive tools follow DSH schema subset and enforce enabled/readOnly policies
       () => byName.mcloud_drive_browse.execute({ action: 'quota' }, {}),
       /已.*关闭/,
     )
+
+    // Workspace path confinement for download and upload.
+    policy = { enabled: true, readOnly: false }
+    const wsDir = await mkdtemp(join(tmpdir(), 'mcloud-ws-'))
+    const outsideDir = await mkdtemp(join(tmpdir(), 'mcloud-outside-'))
+    try {
+      const execCtx = { host: { cwd: wsDir }, signal: new AbortController().signal }
+      await assert.rejects(
+        () => byName.mcloud_drive_read.execute({ action: 'download', path: '/hello.txt', destPath: '../escape.txt' }, execCtx),
+        /超出当前工作区/,
+      )
+      await assert.rejects(
+        () => byName.mcloud_drive_read.execute({ action: 'download', path: '/hello.txt', destPath: join(outsideDir, 'out.txt') }, execCtx),
+        /超出当前工作区/,
+      )
+      await assert.rejects(
+        () => byName.mcloud_drive_upload.execute({ localPath: join(outsideDir, 'secret.txt') }, execCtx),
+        /超出当前工作区/,
+      )
+      const okDl = await byName.mcloud_drive_read.execute({ action: 'download', path: '/hello.txt', destPath: 'inside/hello.txt' }, execCtx)
+      assert.equal(okDl.savedPath, join(wsDir, 'inside', 'hello.txt'))
+      await assert.rejects(
+        () => byName.mcloud_drive_read.execute({ action: 'download', path: '/hello.txt', destPath: 'inside/hello.txt' }, execCtx),
+        /已存在/,
+      )
+    } finally {
+      await rm(wsDir, { recursive: true, force: true })
+      await rm(outsideDir, { recursive: true, force: true })
+    }
+
+    // Remote non-HTTPS endpoint override must be rejected.
+    process.env.MCLOUD_PERSONAL_BASE = 'http://evil.example.com'
+    assert.throws(() => ENDPOINTS.personal, /https:\/\//)
+    process.env.MCLOUD_PERSONAL_BASE = srv.url
   } finally {
     if (prevPersonal === undefined) delete process.env.MCLOUD_PERSONAL_BASE
     else process.env.MCLOUD_PERSONAL_BASE = prevPersonal

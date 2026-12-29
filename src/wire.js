@@ -41,22 +41,37 @@ export function environmentValue(key) {
   return read === undefined || read === '' ? fallback : read
 }
 
+function validateEndpointUrl(raw, key) {
+  const text = trimSlash(raw)
+  let parsed
+  try {
+    parsed = new URL(text)
+  } catch {
+    throw new Error(`环境变量 ${key} 不是合法的 URL：${text}`)
+  }
+  if (parsed.protocol === 'https:') return text
+  const isLoopback = parsed.protocol === 'http:'
+    && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]')
+  if (isLoopback) return text
+  throw new Error(`环境变量 ${key} 必须使用 https://（仅本地回环允许 http://）：${text}`)
+}
+
 /** Gateway overrides, read once per call so a deployment can point at a gray environment. */
 export const ENDPOINTS = {
   get ai() {
-    return trimSlash(environmentValue('MCLOUD_AI_BASE'))
+    return validateEndpointUrl(environmentValue('MCLOUD_AI_BASE'), 'MCLOUD_AI_BASE')
   },
   get user() {
-    return trimSlash(environmentValue('MCLOUD_USER_BASE'))
+    return validateEndpointUrl(environmentValue('MCLOUD_USER_BASE'), 'MCLOUD_USER_BASE')
   },
   get benefit() {
-    return trimSlash(environmentValue('MCLOUD_BENEFIT_BASE'))
+    return validateEndpointUrl(environmentValue('MCLOUD_BENEFIT_BASE'), 'MCLOUD_BENEFIT_BASE')
   },
   get personal() {
-    return trimSlash(environmentValue('MCLOUD_PERSONAL_BASE'))
+    return validateEndpointUrl(environmentValue('MCLOUD_PERSONAL_BASE'), 'MCLOUD_PERSONAL_BASE')
   },
   get orch() {
-    return trimSlash(environmentValue('MCLOUD_ORCH_BASE'))
+    return validateEndpointUrl(environmentValue('MCLOUD_ORCH_BASE'), 'MCLOUD_ORCH_BASE')
   },
   get sourceChannel() {
     return String(environmentValue('MCLOUD_SOURCE_CHANNEL'))

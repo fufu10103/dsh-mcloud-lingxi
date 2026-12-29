@@ -5,7 +5,8 @@
  * `configEditor` / `ctx.fiber.entry` 不保证可达（CodeArts 也是把用量写自己的文件）。
  * 文件不可写时抛错，由路由层降级成 403。
  */
-import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -55,8 +56,13 @@ export function writePrefs(patch) {
   const next = { ...readPrefs(), ...normalize(patch) }
   const file = prefsPath()
   mkdirSync(dirname(file), { recursive: true })
-  const tmp = `${file}.${process.pid}.tmp`
-  writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8')
-  renameSync(tmp, file)
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  try {
+    writeFileSync(tmp, JSON.stringify(next, null, 2), { encoding: 'utf8', mode: 0o600 })
+    renameSync(tmp, file)
+  } catch (error) {
+    try { unlinkSync(tmp) } catch { /* ignore */ }
+    throw error
+  }
   return next
 }

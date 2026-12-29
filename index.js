@@ -20,7 +20,7 @@ import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { MCloudAdapter, PROVIDER_ID } from './src/adapter.js'
 import { accountLabel, isExpired, maskPhone, normalizeCredential } from './src/credential.js'
 import { formatTokens } from './src/format.js'
-import { accountModels, ensureUserId } from './src/account.js'
+import { accountModels, ensureUserId, forgetAccount } from './src/account.js'
 import { browserLoginAvailable, SIGN_IN_METHOD, startBrowserLogin } from './src/login.js'
 import { readTokenBenefit } from './src/wire.js'
 import { createCreditReader } from './src/credits.js'
@@ -169,11 +169,20 @@ async function readCredentialOf(ctx, config) {
 async function writeCredential(ctx, config, credential) {
   const credentials = ctx.get('credentials')
   if (credentials === undefined) throw new Error('这个环境没有凭据服务，令牌存不下来')
-  await credentials.set(credentialReferenceOf(config), credential.base64)
-  // 令牌换了，额度缓存必须作废，否则会继续显示旧账号的额度直到 TTL 过期。
+  const reference = credentialReferenceOf(config)
+  let previousAuth = ''
   try {
-    creditReader.invalidate(credential.authorization || `Basic ${credential.base64}`)
-  } catch { /* 缓存里没有也无所谓 */ }
+    const prevRaw = (await credentials.resolve(reference))?.value
+    const prevNorm = prevRaw ? normalizeCredential(prevRaw) : null
+    if (prevNorm?.ok) previousAuth = prevNorm.credential.authorization
+  } catch { /* 读取旧凭据失败不影响写入 */ }
+  await credentials.set(reference, credential.base64)
+  // 令牌换了，同时作废旧令牌与新令牌的额度和账号缓存，避免旧态残留。
+  const nextAuth = credential.authorization || `Basic ${credential.base64}`
+  for (const auth of new Set([previousAuth, nextAuth].filter(Boolean))) {
+    try { creditReader.invalidate(auth) } catch { /* ignore */ }
+    try { forgetAccount(auth) } catch { /* ignore */ }
+  }
 }
 
 /** 有效显示开关：偏好文件优先，缺省回落 Config。 */
@@ -649,6 +658,7 @@ export function apply(ctx, config) {
             pageSize: Number(params.get('pageSize')) || 100,
             orderBy: params.get('orderBy') || 'updated_at',
             orderDirection: params.get('orderDirection') || 'DESC',
+            signal: request.signal,
           })
           return jsonResponse(200, data)
         } catch (error) {
@@ -670,8 +680,9 @@ export function apply(ctx, config) {
             query: params.get('q') || '',
             path: params.get('path') || '/',
             fileId: params.get('fileId') || undefined,
-            maxDepth: Number(params.get('maxDepth')) || 4,
+            maxDepth: params.get('maxDepth')?.trim() ? Number(params.get('maxDepth')) : 4,
             maxResults: Number(params.get('maxResults')) || 60,
+            signal: request.signal,
           })
           return jsonResponse(200, data)
         } catch (error) {
@@ -712,6 +723,7 @@ export function apply(ctx, config) {
             authorization: credential.authorization,
             pageCursor: params.get('cursor') || '',
             pageSize: Number(params.get('pageSize')) || 100,
+            signal: request.signal,
           })
           return jsonResponse(200, data)
         } catch (error) {
@@ -733,6 +745,7 @@ export function apply(ctx, config) {
             kind: params.get('kind') === 'received' ? 'received' : 'sent',
             start: Number(params.get('start')) || 1,
             end: Number(params.get('end')) || 100,
+            signal: request.signal,
           })
           return jsonResponse(200, data)
         } catch (error) {
@@ -807,8 +820,8 @@ export function apply(ctx, config) {
               fileIds: body.fileIds,
               folderIds: body.folderIds,
               name: body.name,
-              encrypted: body.encrypted === true,
-              expiresDays: body.expiresDays ?? 0,
+              encrypted: body.encrypted !== false,
+              expiresDays: body.expiresDays ?? 7,
             }))
           }
           if (op === 'share_cancel') {
@@ -833,6 +846,13 @@ export function apply(ctx, config) {
           assertPanelWritable()
           const credential = await readCredentialOf(ctx, config)
           const contentType = String(request.headers?.get?.('content-type') || '').toLowerCase()
+          const declaredLen = Number(request.headers?.get?.('content-length') || 0)
+          const rawCeiling = contentType.includes('application/json')
+            ? Math.ceil(MAX_BROWSER_UPLOAD_BYTES * 1.4) + 65536
+            : MAX_BROWSER_UPLOAD_BYTES
+          if (Number.isFinite(declaredLen) && declaredLen > rawCeiling) {
+            return jsonResponse(413, { error: `面板单文件上传上限为 ${formatBytes(MAX_BROWSER_UPLOAD_BYTES)}，更大文件请让 AI 调用 mcloud_drive_upload 从本机磁盘直传` })
+          }
           let data
           let fileName = ''
           let parentFileId = ''
@@ -862,6 +882,7 @@ export function apply(ctx, config) {
           }
           const uploaded = await uploadDriveBuffer({
             authorization: credential.authorization,
+            signal: request.signal,
             data,
             fileName,
             parentFileId: parentFileId || undefined,

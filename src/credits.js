@@ -7,7 +7,13 @@
  * `force` 是给界面上的「刷新」按钮用的，绕过缓存。
  */
 
+import { createHash } from 'node:crypto'
+
 import { readTokenBenefit } from './wire.js'
+
+function creditKeyOf(authorization) {
+  return createHash('sha256').update(String(authorization ?? '')).digest('hex').slice(0, 32)
+}
 
 export function createCreditReader({ ttlMs = 60_000 } = {}) {
   /** key -> { at, value } */
@@ -16,7 +22,7 @@ export function createCreditReader({ ttlMs = 60_000 } = {}) {
   const inflight = new Map()
 
   async function read({ authorization, userId, signal, force = false } = {}) {
-    const key = String(authorization ?? '')
+    const key = creditKeyOf(authorization)
     if (!force) {
       const hit = cache.get(key)
       if (hit !== undefined && Date.now() - hit.at < ttlMs) return hit.value
@@ -39,7 +45,7 @@ export function createCreditReader({ ttlMs = 60_000 } = {}) {
 
   /** 丢掉某凭据的缓存（重新登录/令牌更新后调用）。 */
   function invalidate(authorization) {
-    cache.delete(String(authorization ?? ''))
+    cache.delete(creditKeyOf(authorization))
   }
 
   return { read, invalidate }

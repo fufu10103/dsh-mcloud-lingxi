@@ -32,6 +32,8 @@ window.__ModuleLoader__.load({
     const DRIVE_SHARES_ROUTE = '/api/mcloud-lingxi/drive/shares'
     const DRIVE_ACTION_ROUTE = '/api/mcloud-lingxi/drive/action'
     const DRIVE_UPLOAD_ROUTE = '/api/mcloud-lingxi/drive/upload'
+    const MAX_BROWSER_UPLOAD_BYTES = 32 * 1024 * 1024
+    const SHARE_PAGE_SIZE = 100
     const DRIVE_PANEL_ID = 'mcloud-drive'
 
     const DOCK_STYLES = `
@@ -130,6 +132,7 @@ window.__ModuleLoader__.load({
         modelsTitle: '模型',
         modelsSave: '保存模型',
         modelsSaved: '模型选择已保存。',
+        modelsRequireOne: '请至少选择一个模型。全选表示不限制。',
         modelsEmpty: '暂无可选模型，请先登录。',
         unit: 'Token',
         tabAccount: '账号',
@@ -176,6 +179,15 @@ window.__ModuleLoader__.load({
         driveSearchBtn: '搜索',
         driveSearchClear: '退出搜索',
         driveSearchSummary: '搜索「{query}」找到 {count} 项（扫描 {dirs} 个目录）',
+        driveSearchPartial: '已达到搜索上限，结果不完整。请进入更具体的文件夹后重试。',
+        driveUploadLarge: '超过面板单文件 32 MB 上限，请用 mcloud_drive_upload 上传。',
+        driveUploadEmpty: '不能上传空文件。',
+        driveUploadSummary: '已上传 {ok} 个，失败 {failed} 个。',
+        driveUploadStopped: '已停止后续上传，当前文件请刷新核对。',
+        driveRetryFailed: '重试失败项',
+        driveTrashQuestion: '要将「{name}」移入回收站吗？',
+        driveTrashConfirm: '确认移入回收站',
+        driveCopyFailed: '复制失败，请检查剪贴板权限。',
         driveNewFolder: '新建文件夹',
         driveNewFolderPlaceholder: '输入新文件夹名称',
         driveUpload: '上传文件',
@@ -271,6 +283,7 @@ window.__ModuleLoader__.load({
         modelsTitle: 'Models',
         modelsSave: 'Save models',
         modelsSaved: 'Model selection saved.',
+        modelsRequireOne: 'Choose at least one model. Select all for no limit.',
         modelsEmpty: 'No models available yet. Sign in first.',
         unit: 'Token',
         tabAccount: 'Account',
@@ -317,6 +330,15 @@ window.__ModuleLoader__.load({
         driveSearchBtn: 'Search',
         driveSearchClear: 'Clear',
         driveSearchSummary: 'Search "{query}": {count} match(es) ({dirs} folders scanned)',
+        driveSearchPartial: 'Search limit reached. Results are incomplete. Try a more specific folder.',
+        driveUploadLarge: 'Exceeds the 32 MB panel limit. Use mcloud_drive_upload instead.',
+        driveUploadEmpty: 'Empty files cannot be uploaded.',
+        driveUploadSummary: 'Uploaded: {ok}. Failed: {failed}.',
+        driveUploadStopped: 'Stopped the queue. Refresh to check the current file.',
+        driveRetryFailed: 'Retry failed files',
+        driveTrashQuestion: 'Move “{name}” to the recycle bin?',
+        driveTrashConfirm: 'Move to recycle bin',
+        driveCopyFailed: 'Copy failed. Check clipboard permissions.',
         driveNewFolder: 'New Folder',
         driveNewFolderPlaceholder: 'Enter new folder name',
         driveUpload: 'Upload',
@@ -805,6 +827,7 @@ window.__ModuleLoader__.load({
       }, [driveDraft, postJson, t])
 
       const saveModels = React.useCallback(async () => {
+        if (!modelDraft.length) return
         setSettingsBusy('models')
         setSettingsMessage(null)
         try {
@@ -1095,6 +1118,7 @@ window.__ModuleLoader__.load({
             h('p', { className: 'mcloud-hint' }, t('modelsOnlyEnabled'))),
           h('span', { className: 'mcloud-models-count' }, fill(t('modelsSelected'), { selected: selectedCount, total: models.length }))),
         !writable ? h('p', { className: 'mcloud-hint' }, t('modelsNotWritable')) : null,
+        models.length > 0 && !selectedCount ? h('p', { className: 'mcloud-error', role: 'alert' }, t('modelsRequireOne')) : null,
         models.length
           ? h('div', { className: 'mcloud-model-list' }, models.map((model) => h('label', { key: model.id, className: 'mcloud-model-row' },
             h('input', {
@@ -1134,7 +1158,7 @@ window.__ModuleLoader__.load({
           h('button', {
             type: 'button',
             className: 'mcloud-button mcloud-button-primary',
-            disabled: !writable || models.length === 0 || settingsBusy === 'models',
+            disabled: !writable || selectedCount === 0 || settingsBusy === 'models',
             onClick: () => void saveModels(),
           }, settingsBusy === 'models' ? t('saving') : t('modelsSave'))))
 
@@ -1204,18 +1228,19 @@ window.__ModuleLoader__.load({
           return true
         }
       } catch { /* fallback below */ }
+      let area
       try {
-        const area = document.createElement('textarea')
+        area = document.createElement('textarea')
         area.value = value
         area.style.position = 'fixed'
         area.style.opacity = '0'
         document.body.appendChild(area)
         area.select()
-        const ok = document.execCommand('copy')
-        document.body.removeChild(area)
-        return ok
+        return document.execCommand('copy')
       } catch {
         return false
+      } finally {
+        area?.remove?.()
       }
     }
 
@@ -1300,7 +1325,11 @@ window.__ModuleLoader__.load({
       const [readOnly, setReadOnly] = React.useState(false)
       const [signedOut, setSignedOut] = React.useState(false)
       const [banner, setBanner] = React.useState(null)
-      const [busy, setBusy] = React.useState(false)
+      const [viewBusy, setViewBusy] = React.useState(false)
+      const [actionBusy, setActionBusy] = React.useState(false)
+      const viewRequest = React.useRef(null)
+      const quotaRequest = React.useRef(null)
+      const uploadRequest = React.useRef(null)
 
       // 文件浏览状态
       const [crumbs, setCrumbs] = React.useState([{ fileId: '/', name: '', path: '/' }])
@@ -1310,6 +1339,10 @@ window.__ModuleLoader__.load({
       const [searchInput, setSearchInput] = React.useState('')
       const [searchState, setSearchState] = React.useState(null)
       const [uploadProgress, setUploadProgress] = React.useState(null)
+      const [uploadFailures, setUploadFailures] = React.useState([])
+      const [trashTarget, setTrashTarget] = React.useState(null)
+      const operationBusy = actionBusy || !!uploadProgress
+      const busy = viewBusy || operationBusy
       const fileInputRef = React.useRef(null)
 
       // 行内新建文件夹 / 重命名 / 创建分享状态
@@ -1326,6 +1359,7 @@ window.__ModuleLoader__.load({
       // 我的分享状态
       const [shareKind, setShareKind] = React.useState('sent')
       const [shares, setShares] = React.useState([])
+      const [shareNext, setShareNext] = React.useState(0)
 
       // 回收站状态
       const [trashItems, setTrashItems] = React.useState([])
@@ -1334,7 +1368,12 @@ window.__ModuleLoader__.load({
       const mountedRef = React.useRef(true)
       React.useEffect(() => {
         mountedRef.current = true
-        return () => { mountedRef.current = false }
+        return () => {
+          mountedRef.current = false
+          viewRequest.current?.abort()
+          quotaRequest.current?.abort()
+          uploadRequest.current?.abort()
+        }
       }, [])
 
       const currentFolder = crumbs[crumbs.length - 1] || { fileId: '/', name: '', path: '/' }
@@ -1348,89 +1387,109 @@ window.__ModuleLoader__.load({
       }, [])
 
       const loadQuota = React.useCallback(async () => {
+        quotaRequest.current?.abort()
+        const req = new AbortController()
+        quotaRequest.current = req
         try {
-          const res = await fetchDriveJson(DRIVE_QUOTA_ROUTE)
-          if (!mountedRef.current) return
+          const res = await fetchDriveJson(DRIVE_QUOTA_ROUTE, { signal: req.signal })
+          if (req.signal.aborted || !mountedRef.current) return
           setSignedOut(false)
           setQuota(res.quota || null)
           setReadOnly(res.drive?.readOnly === true)
         } catch (error) {
-          if (error?.status === 401) {
+          if (!req.signal.aborted && error?.status === 401) {
             if (mountedRef.current) setSignedOut(true)
           }
         }
       }, [])
 
-      const loadFolder = React.useCallback(async (folder, { cursor = '', append = false, sort = orderBy } = {}) => {
-        setBusy(true)
+      // All visible lists share a single request owner. Even a response that
+      // has already reached response.json() must not overwrite a newer view.
+      const loadView = React.useCallback(async (url, commit, append = false) => {
+        viewRequest.current?.abort()
+        const req = new AbortController()
+        viewRequest.current = req
+        setViewBusy(true)
         if (!append) setBanner(null)
         try {
-          const params = new URLSearchParams()
-          if (folder?.fileId) params.set('fileId', folder.fileId)
-          else params.set('path', folder?.path || '/')
-          if (cursor) params.set('cursor', cursor)
-          params.set('orderBy', sort)
-          params.set('orderDirection', sort === 'name' ? 'ASC' : 'DESC')
-          const res = await fetchDriveJson(`${DRIVE_LIST_ROUTE}?${params.toString()}`)
-          if (!mountedRef.current) return
+          const res = await fetchDriveJson(url, { signal: req.signal })
+          if (req.signal.aborted || !mountedRef.current) return false
           setSignedOut(false)
+          commit(res)
+          return true
+        } catch (error) {
+          if (!req.signal.aborted) handleApiError(error)
+          return false
+        } finally {
+          if (mountedRef.current && viewRequest.current === req) setViewBusy(false)
+        }
+      }, [handleApiError])
+
+      const loadFolder = React.useCallback((folder, { cursor = '', append = false, sort = orderBy, trail } = {}) => {
+        const params = new URLSearchParams()
+        if (folder?.fileId) params.set('fileId', folder.fileId)
+        else params.set('path', folder?.path || '/')
+        if (cursor) params.set('cursor', cursor)
+        params.set('orderBy', sort)
+        params.set('orderDirection', sort === 'name' ? 'ASC' : 'DESC')
+        return loadView(`${DRIVE_LIST_ROUTE}?${params}`, (res) => {
           const nextItems = Array.isArray(res.items) ? res.items : []
           setItems((prev) => (append ? [...prev, ...nextItems] : nextItems))
           setNextCursor(res.nextPageCursor || '')
           setSearchState(null)
-        } catch (error) {
-          handleApiError(error)
-        } finally {
-          if (mountedRef.current) setBusy(false)
-        }
-      }, [orderBy, handleApiError])
+          setOrderBy(sort)
+          if (trail) {
+            const fileId = res.folder?.fileId || folder.fileId
+            setCrumbs([...trail.slice(0, -1), { ...folder, fileId }])
+            setSearchInput('')
+            setMkdirOpen(false)
+            setRenameTarget(null)
+            setShareTarget(null)
+            setShareResult(null)
+            setUploadFailures([])
+          }
+          if (!append) setTrashTarget(null)
+        }, append)
+      }, [orderBy, loadView])
 
-      const loadShares = React.useCallback(async (kind = shareKind) => {
-        setBusy(true)
-        setBanner(null)
-        try {
-          const res = await fetchDriveJson(`${DRIVE_SHARES_ROUTE}?kind=${encodeURIComponent(kind)}`)
-          if (!mountedRef.current) return
-          setSignedOut(false)
-          setShares(Array.isArray(res.items) ? res.items : [])
-        } catch (error) {
-          handleApiError(error)
-        } finally {
-          if (mountedRef.current) setBusy(false)
-        }
-      }, [shareKind, handleApiError])
+      const loadShares = React.useCallback((kind, start = 1) => {
+        const params = new URLSearchParams({ kind, start, end: start + SHARE_PAGE_SIZE - 1 })
+        const append = start > 1
+        return loadView(`${DRIVE_SHARES_ROUTE}?${params}`, (res) => {
+          const batch = Array.isArray(res.items) ? res.items : []
+          setShareKind(kind)
+          setShares((prev) => append ? [...prev, ...batch] : batch)
+          const next = start + batch.length
+          const more = res.count > 0 ? next <= res.count : batch.length === SHARE_PAGE_SIZE
+          setShareNext(batch.length && more ? next : 0)
+        }, append)
+      }, [loadView])
 
-      const loadTrash = React.useCallback(async ({ cursor = '', append = false } = {}) => {
-        setBusy(true)
-        if (!append) setBanner(null)
-        try {
-          const params = new URLSearchParams()
-          if (cursor) params.set('cursor', cursor)
-          const res = await fetchDriveJson(`${DRIVE_TRASH_ROUTE}${params.toString() ? `?${params.toString()}` : ''}`)
-          if (!mountedRef.current) return
-          setSignedOut(false)
+      const loadTrash = React.useCallback(({ cursor = '', append = false } = {}) => {
+        const url = cursor ? `${DRIVE_TRASH_ROUTE}?cursor=${encodeURIComponent(cursor)}` : DRIVE_TRASH_ROUTE
+        return loadView(url, (res) => {
           const nextItems = Array.isArray(res.items) ? res.items : []
           setTrashItems((prev) => (append ? [...prev, ...nextItems] : nextItems))
           setTrashCursor(res.nextPageCursor || '')
-        } catch (error) {
-          handleApiError(error)
-        } finally {
-          if (mountedRef.current) setBusy(false)
-        }
-      }, [handleApiError])
+        }, append)
+      }, [loadView])
 
+      // Snapshot the initial loader: changing sort must not reload the root.
+      const initialFolderLoad = React.useRef(loadFolder)
       React.useEffect(() => {
         void loadQuota()
-        void loadFolder({ fileId: '/', name: '', path: '/' }, { sort: 'updated_at' })
-      }, [loadQuota, loadFolder])
+        void initialFolderLoad.current({ fileId: '/', name: '', path: '/' })
+      }, [loadQuota])
 
       const switchTab = React.useCallback((next) => {
+        if (operationBusy) return
         setSubTab(next)
         setBanner(null)
+        setTrashTarget(null)
         if (next === 'files') void loadFolder(currentFolder)
         if (next === 'shares') void loadShares(shareKind)
         if (next === 'trash') void loadTrash()
-      }, [currentFolder, loadFolder, loadShares, loadTrash, shareKind])
+      }, [operationBusy, currentFolder, loadFolder, loadShares, loadTrash, shareKind])
 
       const refreshCurrent = React.useCallback(() => {
         void loadQuota()
@@ -1440,50 +1499,51 @@ window.__ModuleLoader__.load({
       }, [subTab, currentFolder, shareKind, loadQuota, loadFolder, loadShares, loadTrash])
 
       const openFolder = React.useCallback((item) => {
+        if (operationBusy) return
         const nextPath = item.path || (currentFolder.path === '/' ? `/${item.name}` : `${currentFolder.path}/${item.name}`)
         const nextCrumb = { fileId: item.fileId, name: item.name, path: nextPath }
-        setCrumbs((prev) => [...prev, nextCrumb])
-        setRenameTarget(null)
-        setShareTarget(null)
-        setShareResult(null)
-        void loadFolder(nextCrumb)
-      }, [currentFolder, loadFolder])
+        // Search can jump across multiple levels. Intermediate crumbs resolve
+        // by absolute path if their fileId hasn't been loaded yet.
+        const trail = [...crumbs]
+        const prefix = currentFolder.path === '/' ? '/' : `${currentFolder.path}/`
+        if (nextPath.startsWith(prefix)) {
+          let path = prefix
+          for (const name of nextPath.slice(prefix.length).split('/').slice(0, -1)) {
+            path += name
+            trail.push({ name, path })
+            path += '/'
+          }
+        }
+        void loadFolder(nextCrumb, { trail: [...trail, nextCrumb] })
+      }, [operationBusy, currentFolder, crumbs, loadFolder])
 
       const jumpToCrumb = React.useCallback((index) => {
+        if (operationBusy) return
         const next = crumbs.slice(0, index + 1)
         const target = next[next.length - 1] || { fileId: '/', name: '', path: '/' }
-        setCrumbs(next)
-        setRenameTarget(null)
-        setShareTarget(null)
-        void loadFolder(target)
-      }, [crumbs, loadFolder])
+        void loadFolder(target, { trail: next })
+      }, [operationBusy, crumbs, loadFolder])
 
       const runSearch = React.useCallback(async () => {
+        if (operationBusy) return
         const q = searchInput.trim()
         if (!q) {
           void loadFolder(currentFolder)
           return
         }
-        setBusy(true)
-        setBanner(null)
-        try {
-          const params = new URLSearchParams({ q })
-          if (currentFolder.fileId) params.set('fileId', currentFolder.fileId)
-          else params.set('path', currentFolder.path || '/')
-          const res = await fetchDriveJson(`${DRIVE_SEARCH_ROUTE}?${params.toString()}`)
-          if (!mountedRef.current) return
+        const params = new URLSearchParams({ q, path: currentFolder.path || '/' })
+        if (currentFolder.fileId) params.set('fileId', currentFolder.fileId)
+        return loadView(`${DRIVE_SEARCH_ROUTE}?${params}`, (res) => {
           setItems(Array.isArray(res.matches) ? res.matches : [])
           setNextCursor('')
-          setSearchState({ query: res.query || q, scannedDirs: res.scannedDirs || 0 })
-        } catch (error) {
-          handleApiError(error)
-        } finally {
-          if (mountedRef.current) setBusy(false)
-        }
-      }, [searchInput, currentFolder, loadFolder, handleApiError])
+          setTrashTarget(null)
+          setSearchState({ query: res.query || q, scannedDirs: res.scannedDirs || 0, partial: res.truncated === true })
+        })
+      }, [operationBusy, searchInput, currentFolder, loadFolder, loadView])
 
       const runAction = React.useCallback(async (payload, onDone) => {
-        setBusy(true)
+        if (busy || readOnly) return
+        setActionBusy(true)
         setBanner(null)
         try {
           const res = await fetchDriveJson(DRIVE_ACTION_ROUTE, {
@@ -1492,27 +1552,43 @@ window.__ModuleLoader__.load({
             body: JSON.stringify(payload),
           })
           if (!mountedRef.current) return
-          setBanner({ kind: 'ok', text: t('driveActionDone') })
-          if (typeof onDone === 'function') onDone(res)
+          if (typeof onDone === 'function' && await onDone(res) === false) return
+          if (mountedRef.current) setBanner({ kind: 'ok', text: t('driveActionDone') })
         } catch (error) {
           handleApiError(error)
         } finally {
-          if (mountedRef.current) setBusy(false)
+          if (mountedRef.current) setActionBusy(false)
         }
-      }, [handleApiError, t])
+      }, [busy, readOnly, handleApiError, t])
+
+      const copyWithFeedback = React.useCallback(async (text) => {
+        const copied = await copyPlainText(text)
+        if (!mountedRef.current) return
+        setBanner(copied ? { kind: 'ok', text: t('driveCopied') } : { kind: 'error', text: t('driveCopyFailed') })
+      }, [t])
+
+      const copyShare = (share) => {
+        const url = share.url || share.linkId || ''
+        return copyWithFeedback(share.passwd ? `${url} ${fill(t('driveShareCodeLabel'), { code: share.passwd })}` : url)
+      }
 
       const handleDownload = React.useCallback(async (item, copyOnly = false) => {
-        setBusy(true)
+        setActionBusy(true)
         setBanner(null)
         try {
           const res = await fetchDriveJson(`${DRIVE_LINK_ROUTE}?fileId=${encodeURIComponent(item.fileId)}`)
           if (!mountedRef.current) return
           if (copyOnly) {
-            await copyPlainText(res.url)
-            setBanner({ kind: 'ok', text: t('driveCopied') })
+            await copyWithFeedback(res.url)
           } else {
+            let safeHref = ''
+            try {
+              const parsed = new URL(String(res.url || ''), window.location.href)
+              if (parsed.protocol === 'https:' || parsed.protocol === 'http:') safeHref = parsed.href
+            } catch { /* invalid url */ }
+            if (!safeHref) throw new Error('不安全的下载链接协议')
             const anchor = document.createElement('a')
-            anchor.href = res.url
+            anchor.href = safeHref
             anchor.target = '_blank'
             anchor.rel = 'noopener noreferrer'
             anchor.download = item.name || ''
@@ -1523,45 +1599,67 @@ window.__ModuleLoader__.load({
         } catch (error) {
           handleApiError(error)
         } finally {
-          if (mountedRef.current) setBusy(false)
+          if (mountedRef.current) setActionBusy(false)
         }
-      }, [handleApiError, t])
+      }, [handleApiError, copyWithFeedback])
 
       const handleUploadFiles = React.useCallback(async (fileList) => {
         const list = Array.from(fileList || [])
-        if (!list.length) return
-        setBusy(true)
+        if (!list.length || busy || readOnly || uploadRequest.current) return
+        const req = new AbortController()
+        uploadRequest.current = req
+        const failures = []
+        let uploaded = 0
         setBanner(null)
+        setUploadFailures([])
         try {
           for (let i = 0; i < list.length; i += 1) {
+            if (req.signal.aborted || !mountedRef.current) break
             const file = list[i]
-            if (mountedRef.current) setUploadProgress({ current: i + 1, total: list.length })
-            const buffer = await file.arrayBuffer()
-            await fetchDriveJson(DRIVE_UPLOAD_ROUTE, {
-              method: 'POST',
-              headers: {
-                'content-type': 'application/octet-stream',
-                'x-mcloud-filename': encodeURIComponent(file.name),
-                'x-mcloud-parent-id': encodeURIComponent(currentFolder.fileId || '/'),
-                'x-mcloud-remote-dir': encodeURIComponent(currentFolder.path || '/'),
-              },
-              body: buffer,
-            })
+            setUploadProgress({ current: i + 1, total: list.length })
+            if (!file.size || file.size > MAX_BROWSER_UPLOAD_BYTES) {
+              failures.push({ name: file.name, reason: file.size ? t('driveUploadLarge') : t('driveUploadEmpty') })
+              continue
+            }
+            try {
+              await fetchDriveJson(DRIVE_UPLOAD_ROUTE, {
+                method: 'POST',
+                signal: req.signal,
+                headers: {
+                  'content-type': 'application/octet-stream',
+                  'x-mcloud-filename': encodeURIComponent(file.name),
+                  'x-mcloud-parent-id': encodeURIComponent(currentFolder.fileId || '/'),
+                  'x-mcloud-remote-dir': encodeURIComponent(currentFolder.path || '/'),
+                },
+                body: file,
+              })
+              uploaded += 1
+            } catch (error) {
+              if (req.signal.aborted) break
+              if (error.status === 401 || error.code === 'DRIVE_READ_ONLY') throw error
+              failures.push({ file, name: file.name, reason: String(error.message || error) })
+            }
           }
           if (!mountedRef.current) return
-          setBanner({ kind: 'ok', text: t('driveActionDone') })
-          await loadQuota()
-          await loadFolder(currentFolder)
+          if (uploaded || req.signal.aborted) {
+            void loadQuota()
+            await loadFolder(currentFolder)
+          }
+          if (!mountedRef.current) return
+          setUploadFailures(failures)
+          const summary = fill(t('driveUploadSummary'), { ok: uploaded, failed: failures.length })
+          setBanner((prev) => ({
+            kind: failures.length || req.signal.aborted || prev?.kind === 'error' ? 'error' : 'ok',
+            text: [summary, req.signal.aborted && t('driveUploadStopped'), prev?.text].filter(Boolean).join(' '),
+          }))
         } catch (error) {
           handleApiError(error)
         } finally {
-          if (mountedRef.current) {
-            setUploadProgress(null)
-            setBusy(false)
-          }
+          uploadRequest.current = null
+          if (mountedRef.current) setUploadProgress(null)
           if (fileInputRef.current) fileInputRef.current.value = ''
         }
-      }, [currentFolder, loadFolder, loadQuota, handleApiError, t])
+      }, [busy, readOnly, currentFolder, loadFolder, loadQuota, handleApiError, t])
 
       const handleCreateFolder = React.useCallback(async () => {
         const name = mkdirName.trim()
@@ -1569,7 +1667,7 @@ window.__ModuleLoader__.load({
         await runAction({ op: 'mkdir', name, parentFileId: currentFolder.fileId || '/' }, () => {
           setMkdirOpen(false)
           setMkdirName('')
-          void loadFolder(currentFolder)
+          return loadFolder(currentFolder)
         })
       }, [mkdirName, currentFolder, runAction, loadFolder])
 
@@ -1579,7 +1677,7 @@ window.__ModuleLoader__.load({
         await runAction({ op: 'rename', fileId: renameTarget.fileId, name }, () => {
           setRenameTarget(null)
           setRenameDraft('')
-          void loadFolder(currentFolder)
+          return loadFolder(currentFolder)
         })
       }, [renameTarget, renameDraft, currentFolder, runAction, loadFolder])
 
@@ -1647,6 +1745,10 @@ window.__ModuleLoader__.load({
                 disabled: busy || readOnly,
                 onClick: () => fileInputRef.current?.click(),
               }, uploadProgress ? fill(t('driveUploading'), uploadProgress) : t('driveUpload')),
+              uploadProgress ? h('button', {
+                type: 'button', className: 'mcloud-drive-btn', disabled: viewBusy,
+                onClick: () => uploadRequest.current?.abort(),
+              }, t('driveCancel')) : null,
               h('button', {
                 type: 'button',
                 className: 'mcloud-drive-btn',
@@ -1659,7 +1761,6 @@ window.__ModuleLoader__.load({
                 disabled: busy,
                 onChange: (event) => {
                   const nextSort = event.target.value
-                  setOrderBy(nextSort)
                   void loadFolder(currentFolder, { sort: nextSort })
                 },
               },
@@ -1669,13 +1770,37 @@ window.__ModuleLoader__.load({
             : null,
           subTab === 'shares'
             ? h('div', { className: 'mcloud-drive-subtabs' },
-              h('button', { type: 'button', className: `mcloud-drive-subtab${shareKind === 'sent' ? ' mcloud-drive-subtab-active' : ''}`, onClick: () => { setShareKind('sent'); void loadShares('sent') } }, t('driveShareSent')),
-              h('button', { type: 'button', className: `mcloud-drive-subtab${shareKind === 'received' ? ' mcloud-drive-subtab-active' : ''}`, onClick: () => { setShareKind('received'); void loadShares('received') } }, t('driveShareReceived')))
+              h('button', { type: 'button', disabled: operationBusy, className: `mcloud-drive-subtab${shareKind === 'sent' ? ' mcloud-drive-subtab-active' : ''}`, onClick: () => void loadShares('sent') }, t('driveShareSent')),
+              h('button', { type: 'button', disabled: operationBusy, className: `mcloud-drive-subtab${shareKind === 'received' ? ' mcloud-drive-subtab-active' : ''}`, onClick: () => void loadShares('received') }, t('driveShareReceived')))
             : null,
           h('button', { type: 'button', className: 'mcloud-drive-btn', disabled: busy, onClick: refreshCurrent }, t('driveRefresh'))))
 
       const bannerNode = banner
         ? h('p', { className: `mcloud-drive-banner${banner.kind === 'ok' ? ' mcloud-drive-banner-ok' : banner.kind === 'error' ? ' mcloud-drive-banner-err' : ''}`, role: 'status' }, banner.text)
+        : null
+
+      const uploadErrors = subTab === 'files' && uploadFailures.length
+        ? h('div', { className: 'mcloud-drive-inline-card', style: { maxHeight: '130px', overflowY: 'auto' } },
+          uploadFailures.some((item) => item.file) ? h('button', {
+            type: 'button', className: 'mcloud-drive-btn', disabled: busy || readOnly,
+            onClick: () => void handleUploadFiles(uploadFailures.map((item) => item.file).filter(Boolean)),
+          }, t('driveRetryFailed')) : null,
+          uploadFailures.map((item, index) => h('div', { key: index }, `${item.name} — ${item.reason}`)))
+        : null
+
+      const trashConfirm = subTab === 'files' && trashTarget
+        ? h('div', { className: 'mcloud-drive-inline-card', role: 'alert' },
+          h('div', { className: 'mcloud-drive-inline-row' },
+            h('span', { className: 'mcloud-drive-inline-title' }, fill(t('driveTrashQuestion'), { name: trashTarget.name })),
+            h('button', { type: 'button', className: 'mcloud-drive-btn', disabled: busy, onClick: () => setTrashTarget(null) }, t('driveCancel')),
+            h('button', {
+              type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-danger', disabled: busy || readOnly,
+              onClick: () => void runAction({ op: 'trash', fileIds: [trashTarget.fileId] }, () => {
+                setTrashTarget(null)
+                void loadQuota()
+                return loadFolder(currentFolder)
+              }),
+            }, t('driveTrashConfirm'))))
         : null
 
       const filesToolbar = subTab === 'files'
@@ -1772,7 +1897,7 @@ window.__ModuleLoader__.load({
             h('button', {
               type: 'button',
               className: 'mcloud-drive-btn mcloud-drive-btn-sm mcloud-drive-btn-primary',
-              onClick: () => void copyPlainText(shareResult.passwd ? `${shareResult.url} 提取码: ${shareResult.passwd}` : shareResult.url).then(() => setBanner({ kind: 'ok', text: t('driveCopied') })),
+              onClick: () => void copyShare(shareResult),
             }, t('driveActCopy')),
             h('button', { type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-sm', onClick: () => setShareResult(null) }, t('driveCancel'))))
         : null
@@ -1782,12 +1907,13 @@ window.__ModuleLoader__.load({
         tableBody = h('div', { className: 'mcloud-drive-table-wrap' },
           searchState
             ? h('p', { className: 'mcloud-drive-banner', style: { border: 'none', borderBottom: '1px solid var(--dsw-alias-border-l2)', borderRadius: 0 } },
-              fill(t('driveSearchSummary'), { query: searchState.query, count: items.length, dirs: searchState.scannedDirs }))
+              fill(t('driveSearchSummary'), { query: searchState.query, count: items.length, dirs: searchState.scannedDirs }),
+              searchState.partial ? ` · ${t('driveSearchPartial')}` : null)
             : null,
           busy && items.length === 0
             ? h('div', { className: 'mcloud-drive-empty' }, t('driveLoadingList'))
             : items.length === 0
-              ? h('div', { className: 'mcloud-drive-empty' }, searchState ? t('driveEmptySearch') : t('driveEmptyFolder'))
+              ? h('div', { className: 'mcloud-drive-empty' }, searchState?.partial ? t('driveSearchPartial') : searchState ? t('driveEmptySearch') : t('driveEmptyFolder'))
               : h('table', { className: 'mcloud-drive-table' },
                 h('thead', null,
                   h('tr', null,
@@ -1817,7 +1943,7 @@ window.__ModuleLoader__.load({
                         type: 'button',
                         className: 'mcloud-drive-btn mcloud-drive-btn-sm',
                         disabled: busy || readOnly,
-                        onClick: () => { setShareTarget(item); setShareName(item.name); setShareResult(null) },
+                        onClick: () => { setShareTarget(item); setShareName(item.name); setShareExpiry(7); setShareEncrypt(true); setShareResult(null) },
                       }, t('driveActShare')),
                       h('button', {
                         type: 'button',
@@ -1829,7 +1955,7 @@ window.__ModuleLoader__.load({
                         type: 'button',
                         className: 'mcloud-drive-btn mcloud-drive-btn-sm mcloud-drive-btn-danger',
                         disabled: busy || readOnly,
-                        onClick: () => void runAction({ op: 'trash', fileIds: [item.fileId] }, () => { void loadFolder(currentFolder); void loadQuota() }),
+                        onClick: () => setTrashTarget(item),
                       }, t('driveActTrash')))))))),
           nextCursor
             ? h('div', { className: 'mcloud-drive-footer' },
@@ -1862,16 +1988,20 @@ window.__ModuleLoader__.load({
                       h('button', {
                         type: 'button',
                         className: 'mcloud-drive-btn mcloud-drive-btn-sm',
-                        onClick: () => void copyPlainText(share.passwd ? `${share.url} 提取码: ${share.passwd}` : share.url).then(() => setBanner({ kind: 'ok', text: t('driveCopied') })),
+                        onClick: () => void copyShare(share),
                       }, t('driveActCopy')),
                       shareKind === 'sent'
                         ? h('button', {
                           type: 'button',
                           className: 'mcloud-drive-btn mcloud-drive-btn-sm mcloud-drive-btn-danger',
                           disabled: busy || readOnly,
-                          onClick: () => void runAction({ op: 'share_cancel', linkIds: [share.linkId] }, () => { void loadShares(shareKind) }),
+                          onClick: () => void runAction({ op: 'share_cancel', linkIds: [share.linkId] }, () => loadShares(shareKind)),
                         }, t('driveActCancelShare'))
-                        : null)))))))  
+                        : null)))))),
+          shareNext
+            ? h('div', { className: 'mcloud-drive-footer' },
+              h('button', { type: 'button', className: 'mcloud-drive-btn', disabled: busy, onClick: () => void loadShares(shareKind, shareNext) }, t('driveLoadMore')))
+            : null)
       } else {
         tableBody = h('div', { className: 'mcloud-drive-table-wrap' },
           h('p', { className: 'mcloud-drive-banner', style: { border: 'none', borderBottom: '1px solid var(--dsw-alias-border-l2)', borderRadius: 0 } }, t('driveTrashNote')),
@@ -1899,7 +2029,7 @@ window.__ModuleLoader__.load({
                       type: 'button',
                       className: 'mcloud-drive-btn mcloud-drive-btn-sm mcloud-drive-btn-primary',
                       disabled: busy || readOnly,
-                      onClick: () => void runAction({ op: 'restore', fileIds: [item.fileId] }, () => { void loadTrash(); void loadQuota() }),
+                      onClick: () => void runAction({ op: 'restore', fileIds: [item.fileId] }, () => { void loadQuota(); return loadTrash() }),
                     }, t('driveActRestore'))))))),
           trashCursor
             ? h('div', { className: 'mcloud-drive-footer' },
@@ -1915,7 +2045,9 @@ window.__ModuleLoader__.load({
         renameCard,
         shareFormCard,
         shareResultCard,
+        trashConfirm,
         bannerNode,
+        uploadErrors,
         tableBody)
     }
 

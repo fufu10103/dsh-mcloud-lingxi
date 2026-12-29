@@ -1,11 +1,29 @@
 # Changelog
 
+## 0.3.2
+
+### 修复
+- **覆盖下载**：先写同目录独占临时文件，完整写入、核对已知长度并关闭后才替换目标；下载中断、取消、超限或短写失败保留原件。未指定覆盖时继续拒绝覆盖同名文件。
+- **目录与搜索**：切换排序不再请求根目录，过期结果不再覆盖当前视图；导航成功后更新面包屑，搜索跳转保留中间层级。修复零深度、ID 搜索路径及分页漏报；遇到搜索预算或重复游标时明确标识结果不完整。
+- **面板操作**：批量上传先检查大小，支持停止后续上传、失败汇总与重试；分享列表支持分页，复制失败不再误报成功，移入回收站前需要确认。
+- **模型**：禁止空选保存为全选；同账号切换模型至对话响应头返回前串行化，防止旧流完成时覆盖新模型缓存。
+
+### 行为变更
+- **分享默认值**：面板、工具和底层分享接口默认有效期为 7 天、请求生成提取码。需要永久或无码链接时仍可显式指定；工具保留 `withExtractCode` 参数名。
+- 明确网络传输和云盘附件说明，补齐开发环境依赖及离线回归测试。
+
 ## 0.3.1
 
 ### 兼容（DSH 0.4.0）
 - **Cordis 关联服务键名**：`client.js` 将废弃的 `remote.credentials` 注入键迁至 DSH `0.4.0` 规范的 `remote:credentials`，并在 `tests/client.test.mjs` 增加回归断言。
 - **额度条弹层 Portal**：`CreditDock` 优先通过宿主标准 hook `useDocumentPortal()` 将弹层渲染至 `document.body`，避免受 composer 容器裁切；旧宿主无该 hook 时自动回退原内联定位。
 - **预发布 peerDependencies 兼容**：扩展 `@deepseek-ai/dsh-credentials` 与 `@deepseek-ai/dsh-llm` 的 `peerDependencies` 范围以覆盖 `0.3.x` / `0.4.x` 预发布与正式版本。
+
+### 安全与健壮性修复
+- **Agent 本地路径边界与防覆盖**：`mcloud_drive_upload` 与 `mcloud_drive_read(action="download")` 严格限制在当前工作区目录内（含符号链接逃逸检测）；下载默认使用 `wx` 原子创建，拒绝静默覆盖已有本地文件（需显式 `overwrite: true`）。
+- **流式传输与 OOM 防护**：`downloadDriveFile` 改为流式落盘并强制 200 MB 上限；`uploadDriveFile` 改为流式计算 SHA-256 与按分片读取并设 1 GB 上限；`readDriveTextFile` 的 Range 兜底改用有界流读取；超限响应主动 `cancel()` 释放连接；面板上传路由前置 `content-length` 拦截。
+- **链接与端点协议校验**：`getDownloadUrl` 与前端下载点击均强制校验 `https:`/`http:` 协议，拦截 `javascript:` 等危险协议；`MCLOUD_*_BASE` 环境变量强制 `https://`（仅本地回环放行 `http://`）。
+- **CDP 登录与本地缓存收口**：`src/login.js` 严格按 `139.com` 主机名后缀过滤页面与 Cookie，修复 Windows 退出时 `taskkill` 与临时配置目录删除的竞态；`src/prefs.js` 使用随机临时文件名与 `0o600` 权限避免并发写冲突；`src/account.js` 与 `src/credits.js` 改用 SHA-256 哈希键缓存，切换凭据时同时作废旧凭据缓存。
 
 ## 0.3.0
 

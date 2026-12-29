@@ -9,7 +9,8 @@
  * - `mcloud_drive_share`（查/写）：查看分享列表、创建分享外链、取消分享
  */
 
-import { isAbsolute, resolve } from 'node:path'
+import { existsSync, realpathSync } from 'node:fs'
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 
 import {
   cancelShareLinks,
@@ -42,12 +43,42 @@ const JSON_OUTPUT = {
   }],
 }
 
+function isInsideRoot(root, candidate) {
+  const rel = relative(root, candidate)
+  return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
+}
+
+function resolveRealAncestor(targetPath) {
+  let current = targetPath
+  while (!existsSync(current)) {
+    const parent = dirname(current)
+    if (parent === current) return current
+    current = parent
+  }
+  try {
+    return realpathSync(current)
+  } catch {
+    return current
+  }
+}
+
 function resolveHostPath(inputPath, exec) {
   const raw = String(inputPath ?? '').trim()
   if (!raw) return ''
-  if (isAbsolute(raw)) return raw
-  const base = exec?.host?.cwd || process.cwd()
-  return resolve(base, raw)
+  const base = resolve(exec?.host?.cwd || process.cwd())
+  const target = resolve(base, raw)
+  if (!isInsideRoot(base, target)) {
+    throw new Error(`本地路径超出当前工作区目录（${base}），已拒绝访问：${raw}`)
+  }
+  let baseReal = base
+  try {
+    baseReal = realpathSync(base)
+  } catch { /* base may not exist yet */ }
+  const ancestorReal = resolveRealAncestor(target)
+  if (!isInsideRoot(baseReal, ancestorReal)) {
+    throw new Error(`本地路径通过符号链接逃逸出工作区目录（${base}），已拒绝访问：${raw}`)
+  }
+  return target
 }
 
 function assertEnabled(getPolicy) {
@@ -87,7 +118,7 @@ export function createDriveTools({ readAuthorization, getPolicy, fetchImpl = fet
         },
         path: {
           type: 'string',
-          description: 'Cloud folder path starting with "/" (default "/"). Used by "list" and "search" when fileId is omitted.',
+          description: 'Cloud folder path starting with "/" (default "/"). For search by non-root fileId, also provide its absolute path for full result paths; otherwise paths are relative to that folder. Use fileId for follow-up actions.',
         },
         fileId: {
           type: 'string',
@@ -117,7 +148,7 @@ export function createDriveTools({ readAuthorization, getPolicy, fetchImpl = fet
         },
         maxDepth: {
           type: 'integer',
-          description: 'Maximum folder recursion depth for "search" (0-8, default 4).',
+          description: 'Maximum folder recursion depth for "search" (0-8, default 4; 0 searches only this directory). If truncated is true, the results are partial; narrow the search folder.',
         },
         maxResults: {
           type: 'integer',
@@ -203,11 +234,15 @@ export function createDriveTools({ readAuthorization, getPolicy, fetchImpl = fet
         },
         destPath: {
           type: 'string',
-          description: 'Local destination file path (required for action "download"). Relative paths resolve against the current working directory.',
+          description: 'Local destination file path inside the current workspace (required for action "download"). Paths outside the workspace are rejected.',
+        },
+        overwrite: {
+          type: 'boolean',
+          description: 'For action "download": whether to overwrite an existing local file (default false).',
         },
         maxBytes: {
           type: 'integer',
-          description: 'Byte cap: default 65536 (max 524288) for "read_text", default 209715200 (200 MB) for "download".',
+          description: 'Byte cap: default 65536 (max 524288) for "read_text", default and max 209715200 (200 MB) for "download".',
         },
       },
       required: ['action'],
@@ -246,6 +281,7 @@ export function createDriveTools({ readAuthorization, getPolicy, fetchImpl = fet
           path: args.path,
           destPath,
           maxBytes: args.maxBytes,
+          overwrite: args.overwrite === true,
           signal,
           fetchImpl,
         })
@@ -263,7 +299,7 @@ export function createDriveTools({ readAuthorization, getPolicy, fetchImpl = fet
       properties: {
         localPath: {
           type: 'string',
-          description: 'Local file path to upload. Relative paths resolve against the current working directory.',
+          description: 'Local file path inside the current workspace to upload. Paths outside the workspace are rejected.',
         },
         remoteDir: {
           type: 'string',
@@ -494,14 +530,18 @@ export function createDriveTools({ readAuthorization, getPolicy, fetchImpl = fet
           type: 'string',
           description: 'Optional display title for the created share link.',
         },
-        encrypted: {
+        // Do NOT name this field `encrypted`: some OpenAI-compatible relays
+        // (including the custom GPT route) reject the whole request with
+        // `response.failed / upstream_error` when a tool schema declares a
+        // property with that name. createShareLink() still receives it as `encrypted`.
+        withExtractCode: {
           type: 'boolean',
-          description: 'For "create": true asks 139 to generate a 4-char extract code (returned as passwd); default false.',
+          description: 'For "create": request a 4-char extract code (returned as passwd) by default. Set false only when a link without an extract code is requested.',
         },
         expiresDays: {
           type: 'integer',
           enum: [0, 1, 7],
-          description: 'For "create": validity in days — 0 (permanent, default), 1, or 7.',
+          description: 'For "create": validity in days — 7 (default), 1, or 0 (permanent only if explicitly requested).',
         },
         linkId: {
           type: 'string',
@@ -553,8 +593,9 @@ export function createDriveTools({ readAuthorization, getPolicy, fetchImpl = fet
           fileIds,
           folderIds,
           name: args.name,
-          encrypted: args.encrypted === true,
-          expiresDays: args.expiresDays ?? 0,
+          // `encrypted` was the old tool argument name; keep accepting it for direct callers.
+          encrypted: (args.withExtractCode ?? args.encrypted) !== false,
+          expiresDays: args.expiresDays ?? 7,
           signal,
           fetchImpl,
         })

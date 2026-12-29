@@ -6,7 +6,8 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import { mkdir, open, rename, stat, unlink } from 'node:fs/promises'
 import { basename, dirname, resolve } from 'node:path'
 
 import { ensureUserId } from './account.js'
@@ -16,10 +17,13 @@ import { ENDPOINTS, UpstreamError } from './wire.js'
 const DRIVE_CLIENT_INFO = '||9|7.14.0|chrome|120.0.0.0|||windows 10||zh-CN|||'
 const DEFAULT_PAGE_SIZE = 100
 const MAX_PAGE_SIZE = 200
-const MAX_PATH_PAGES = 20
+const MAX_FOLDER_PAGES = 20
+const MAX_SEARCH_PAGES = 200
 const UPLOAD_PART_SIZE = 100 * 1024 * 1024
 const DEFAULT_MAX_TEXT_BYTES = 64 * 1024
 const DEFAULT_MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024
+const MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024
+const MAX_LOCAL_UPLOAD_BYTES = 1024 * 1024 * 1024
 
 const ORDER_BY_ALLOWED = new Set(['updated_at', 'created_at', 'name', 'size'])
 const ORDER_DIR_ALLOWED = new Set(['ASC', 'DESC'])
@@ -47,6 +51,19 @@ function randomNonce(length = 16) {
 
 function hasPathSeparator(name) {
   return name.includes('/') || name.includes(String.fromCharCode(92))
+}
+
+function assertSafeHttpUrl(rawUrl, label = '下载地址') {
+  let parsed
+  try {
+    parsed = new URL(String(rawUrl ?? ''))
+  } catch {
+    throw new UpstreamError(`云盘接口返回了无效的${label}`)
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new UpstreamError(`云盘接口返回了不安全的${label}协议：${parsed.protocol}`)
+  }
+  return parsed.href
 }
 
 /**
@@ -254,7 +271,9 @@ export async function resolveCloudPath({ authorization, path = '/', signal, fetc
     const targetName = segments[i]
     let cursor = ''
     let found = null
-    for (let page = 0; page < MAX_PATH_PAGES; page += 1) {
+    const cursors = new Set()
+    for (let page = 0; page < MAX_FOLDER_PAGES; page += 1) {
+      cursors.add(cursor)
       const listed = await listFolder({
         authorization,
         parentFileId: current.fileId,
@@ -266,11 +285,16 @@ export async function resolveCloudPath({ authorization, path = '/', signal, fetc
       })
       found = listed.items.find((item) => item.name === targetName) || null
       if (found) break
-      if (!listed.nextPageCursor) break
+      if (!listed.nextPageCursor) {
+        throw new Error(`云盘路径不存在：${joinCloudPath(currentPath, targetName)}`)
+      }
       cursor = listed.nextPageCursor
+      if (cursors.has(cursor)) {
+        throw new Error(`云盘目录 ${currentPath} 的分页游标重复，无法确认路径：${normalized}`)
+      }
     }
     if (!found) {
-      throw new Error(`云盘路径不存在：${joinCloudPath(currentPath, targetName)}`)
+      throw Object.assign(new Error(`云盘目录 ${currentPath} 达到分页上限（${MAX_FOLDER_PAGES} 页），无法确认路径：${normalized}，请改用 fileId`), { code: 'DRIVE_PATH_PAGE_LIMIT' })
     }
     current = found
     currentPath = found.path || joinCloudPath(currentPath, found.name)
@@ -332,30 +356,44 @@ export async function searchDrive({
 }) {
   const needle = String(query ?? '').trim().toLowerCase()
   if (!needle) throw new Error('搜索关键词不能为空')
-  const safeDepth = Math.min(8, Math.max(0, Math.trunc(Number(maxDepth) || 4)))
+  const depth = Number(maxDepth)
+  const safeDepth = Number.isFinite(depth) ? Math.min(8, Math.max(0, Math.trunc(depth))) : 4
   const safeDirs = Math.min(200, Math.max(1, Math.trunc(Number(maxDirs) || 40)))
   const safeResults = Math.min(200, Math.max(1, Math.trunc(Number(maxResults) || 50)))
 
-  let root = { fileId: String(fileId || '/'), path: fileId ? '' : '/' }
+  let root = { fileId: String(fileId || '/'), path: '/' }
   if (!fileId) {
     const resolved = await resolveCloudPath({ authorization, path: path || '/', signal, fetchImpl })
     if (resolved.type !== 'folder') {
       throw new Error(`搜索起点 "${resolved.path || path}" 不是文件夹`)
     }
     root = { fileId: resolved.fileId, path: resolved.path }
+  } else if (root.fileId !== '/' && String(path).trim().startsWith('/')) {
+    // fileId 决定查询目标；面板可附带已知的绝对路径，用于展示搜索结果。
+    root.path = normalizeCloudPath(path)
   }
 
+  // 非根目录只知道 ID 时，内部以 / 拼接，输出时去掉前导 /，避免冒充云盘根路径。
+  const relativePaths = root.fileId !== '/' && root.path === '/'
   const queue = [{ fileId: root.fileId, path: root.path, depth: 0 }]
   const matches = []
   let scannedDirs = 0
+  let pages = 0
   let truncated = false
 
-  while (queue.length > 0 && scannedDirs < safeDirs && matches.length < safeResults) {
-    if (signal?.aborted) throw signal.reason ?? new Error('搜索已取消')
+  while (queue.length > 0 && pages < MAX_SEARCH_PAGES && matches.length < safeResults) {
     const current = queue.shift()
     scannedDirs += 1
     let cursor = ''
-    for (let page = 0; page < 5; page += 1) {
+    const cursors = new Set()
+    while (true) {
+      if (signal?.aborted) throw signal.reason ?? new Error('搜索已取消')
+      if (pages >= MAX_SEARCH_PAGES || cursors.size >= MAX_FOLDER_PAGES || cursors.has(cursor)) {
+        truncated = true
+        break
+      }
+      cursors.add(cursor)
+      pages += 1
       const listed = await listFolder({
         authorization,
         parentFileId: current.fileId,
@@ -365,16 +403,20 @@ export async function searchDrive({
         signal,
         fetchImpl,
       })
-      for (const item of listed.items) {
-        if (item.name.toLowerCase().includes(needle)) {
-          matches.push(item)
-          if (matches.length >= safeResults) {
+      for (const [index, item] of listed.items.entries()) {
+        if (item.type === 'folder' && current.depth < safeDepth) {
+          if (scannedDirs + queue.length < safeDirs) {
+            queue.push({ fileId: item.fileId, path: item.path, depth: current.depth + 1 })
+          } else {
             truncated = true
-            break
           }
         }
-        if (item.type === 'folder' && current.depth < safeDepth) {
-          queue.push({ fileId: item.fileId, path: item.path || '', depth: current.depth + 1 })
+        if (item.name.toLowerCase().includes(needle)) {
+          matches.push(relativePaths ? { ...item, path: item.path.slice(1) } : item)
+          if (matches.length >= safeResults) {
+            if (index + 1 < listed.items.length || listed.nextPageCursor) truncated = true
+            break
+          }
         }
       }
       if (matches.length >= safeResults) break
@@ -413,23 +455,14 @@ export async function getDownloadUrl({ authorization, fileId, path, signal, fetc
   const directUrl = String(data.url ?? '')
   const url = cdnUrl && data.cdnSwitch ? cdnUrl : (directUrl || cdnUrl)
   if (!url) throw new UpstreamError('云盘接口未返回可用下载地址', { body: JSON.stringify(payload).slice(0, 500) })
-  return { fileId: resolvedId, name, size, path: resolvedPath, url }
+  return { fileId: resolvedId, name, size, path: resolvedPath, url: assertSafeHttpUrl(url, '下载地址') }
 }
 
-/** 从下载直链读取有界字节流。 */
-async function fetchBoundedBytes(url, { maxBytes, signal, fetchImpl = fetch }) {
-  const response = await fetchImpl(url, { method: 'GET', signal })
-  if (!response.ok) {
-    const detail = await response.text().catch(() => '')
-    throw new UpstreamError(`下载文件失败：HTTP ${response.status} ${detail.slice(0, 120)}`, { status: response.status })
-  }
-  const contentLength = Number(response.headers?.get?.('content-length') || 0)
-  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-    return { response, oversized: true, contentLength }
-  }
+/** 从响应流按上限读取字节，超限时立即取消底层流避免 OOM。 */
+async function readResponseBounded(response, maxBytes) {
   if (!response.body || typeof response.body.getReader !== 'function') {
     const buf = Buffer.from(await response.arrayBuffer())
-    return { buffer: buf, truncated: buf.length > maxBytes, totalRead: buf.length }
+    return { buffer: buf.subarray(0, maxBytes), truncated: buf.length > maxBytes, totalRead: buf.length }
   }
   const reader = response.body.getReader()
   const chunks = []
@@ -457,6 +490,21 @@ async function fetchBoundedBytes(url, { maxBytes, signal, fetchImpl = fetch }) {
   return { buffer: Buffer.concat(chunks), truncated, totalRead: total }
 }
 
+/** 从下载直链读取有界字节流。 */
+async function fetchBoundedBytes(url, { maxBytes, signal, fetchImpl = fetch }) {
+  const response = await fetchImpl(url, { method: 'GET', signal })
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '')
+    throw new UpstreamError(`下载文件失败：HTTP ${response.status} ${detail.slice(0, 120)}`, { status: response.status })
+  }
+  const contentLength = Number(response.headers?.get?.('content-length') || 0)
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    await response.body?.cancel?.().catch(() => {})
+    return { oversized: true, contentLength }
+  }
+  return readResponseBounded(response, maxBytes)
+}
+
 /** 读取云盘里的文本文件内容（默认上限 64 KB，拒绝明显二进制文件）。 */
 export async function readDriveTextFile({
   authorization,
@@ -476,9 +524,11 @@ export async function readDriveTextFile({
       signal,
     })
     if (!rangeRes.ok && rangeRes.status !== 206) {
+      await rangeRes.body?.cancel?.().catch(() => {})
       throw new Error(`文件过大（${formatBytes(result.contentLength)}），请改用 download 下载到本地`)
     }
-    const sample = Buffer.from(await rangeRes.arrayBuffer()).subarray(0, limit)
+    const bounded = await readResponseBounded(rangeRes, limit)
+    const sample = bounded.buffer.subarray(0, limit)
     if (sample.subarray(0, 4096).includes(0)) {
       throw new Error('目标文件看起来是二进制文件，无法作为文本直接读取，请改用 download 下载到本地')
     }
@@ -505,35 +555,122 @@ export async function readDriveTextFile({
   }
 }
 
-/** 下载云盘文件到本地路径。 */
+/** FileHandle.write 可能只写入一部分；不得把接收字节数当作落盘字节数。 */
+async function writeDownloadBody(response, handle, limit, signal) {
+  let total = 0
+  async function writeChunk(chunk) {
+    if (total + chunk.length > limit) {
+      throw new Error(`文件内容超过下载上限（${formatBytes(limit)}），已中止保存`)
+    }
+    let offset = 0
+    while (offset < chunk.length) {
+      signal?.throwIfAborted()
+      const remaining = chunk.length - offset
+      const { bytesWritten } = await handle.write(chunk, offset, remaining)
+      if (!Number.isInteger(bytesWritten) || bytesWritten <= 0 || bytesWritten > remaining) {
+        throw new Error('下载文件写入不完整，已中止保存')
+      }
+      offset += bytesWritten
+      total += bytesWritten
+    }
+  }
+
+  signal?.throwIfAborted()
+  if (!response.body?.getReader) {
+    await writeChunk(Buffer.from(await response.arrayBuffer()))
+    return total
+  }
+  const reader = response.body.getReader()
+  const onAbort = () => { void reader.cancel(signal.reason).catch(() => {}) }
+  signal?.addEventListener('abort', onAbort, { once: true })
+  try {
+    while (true) {
+      signal?.throwIfAborted()
+      const { done, value } = await reader.read()
+      if (done) break
+      await writeChunk(value)
+    }
+    return total
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
+    reader.releaseLock()
+  }
+}
+
+/** 默认独占创建；覆盖时先完整写入同目录临时文件，最后一次性替换目标。 */
 export async function downloadDriveFile({
   authorization,
   fileId,
   path,
   destPath,
   maxBytes = DEFAULT_MAX_DOWNLOAD_BYTES,
+  overwrite = false,
   signal,
   fetchImpl = fetch,
 }) {
   if (!destPath || !String(destPath).trim()) throw new Error('需要指定本地保存路径 destPath')
-  const link = await getDownloadUrl({ authorization, fileId, path, signal, fetchImpl })
-  const limit = Math.max(1024, Math.trunc(Number(maxBytes) || DEFAULT_MAX_DOWNLOAD_BYTES))
-  const result = await fetchBoundedBytes(link.url, { maxBytes: limit, signal, fetchImpl })
-  if (result.oversized) {
-    throw new Error(`文件大小（${formatBytes(result.contentLength)}）超过下载上限（${formatBytes(limit)}）`)
-  }
-  if (result.truncated) {
-    throw new Error(`文件内容超过下载上限（${formatBytes(limit)}），已中止保存`)
-  }
+  const limit = Math.min(MAX_DOWNLOAD_BYTES, Math.max(1, Math.trunc(Number(maxBytes) || DEFAULT_MAX_DOWNLOAD_BYTES)))
   const target = resolve(String(destPath).trim())
-  await mkdir(dirname(target), { recursive: true })
-  await writeFile(target, result.buffer)
-  return {
-    fileId: link.fileId,
-    name: link.name || basename(target),
-    path: link.path,
-    size: result.buffer.length,
-    savedPath: target,
+  signal?.throwIfAborted()
+  const link = await getDownloadUrl({ authorization, fileId, path, signal, fetchImpl })
+  const output = overwrite ? resolve(dirname(target), `.mcloud-${randomBytes(16).toString('hex')}.part`) : target
+  const response = await fetchImpl(link.url, { method: 'GET', headers: { 'accept-encoding': 'identity' }, signal })
+  let handle
+  let createdFile = false
+  try {
+    signal?.throwIfAborted()
+    if (!response.ok) {
+      const detail = await response.text().catch(() => '')
+      throw new UpstreamError(`下载文件失败：HTTP ${response.status} ${detail.slice(0, 120)}`, { status: response.status })
+    }
+    if (response.status === 206 || response.status === 204 || response.status === 205) {
+      throw new Error(`下载响应不完整（HTTP ${response.status}），已中止保存`)
+    }
+    // fetch 可能自动解压，此时 Content-Length 是压缩后的传输长度，不是文件大小。
+    const encoding = response.headers?.get?.('content-encoding')?.toLowerCase()
+    const contentLength = !encoding || encoding === 'identity'
+      ? Number(response.headers?.get?.('content-length') ?? NaN)
+      : NaN
+    const knownSize = Math.max(link.size, Number.isFinite(contentLength) ? contentLength : 0)
+    if (knownSize > limit) {
+      throw new Error(`文件大小（${formatBytes(knownSize)}）超过下载上限（${formatBytes(limit)}）`)
+    }
+
+    await mkdir(dirname(target), { recursive: true })
+    try {
+      handle = await open(output, 'wx', overwrite ? 0o600 : 0o666)
+      createdFile = true
+    } catch (error) {
+      if (!overwrite && error?.code === 'EEXIST') {
+        throw new Error(`本地目标文件已存在，拒绝覆盖（如需覆盖请显式传 overwrite: true）：${target}`)
+      }
+      throw error
+    }
+
+    const total = await writeDownloadBody(response, handle, limit, signal)
+    signal?.throwIfAborted()
+    for (const expected of [contentLength, link.size || NaN]) {
+      if (Number.isFinite(expected) && total !== expected) {
+        throw new Error(`下载文件不完整：预期 ${expected} 字节，实际 ${total} 字节，已中止保存`)
+      }
+    }
+    await handle.sync()
+    await handle.close()
+    handle = undefined
+    signal?.throwIfAborted()
+    if (overwrite) await rename(output, target)
+    return {
+      fileId: link.fileId,
+      name: link.name || basename(target),
+      path: link.path,
+      size: total,
+      savedPath: target,
+    }
+  } catch (error) {
+    void response.body?.cancel?.().catch(() => {})
+    if (handle) await handle.close().catch(() => {})
+    if (createdFile) await unlink(output).catch(() => {})
+    throw error
   }
 }
 
@@ -657,7 +794,33 @@ export async function uploadDriveBuffer({
   }
 }
 
-/** 上传本地文件到移动云盘指定目录（支持 SHA-256 秒传与分片上传）。 */
+/** 流式计算本地文件的 SHA-256，避免一次性读入内存。 */
+function sha256File(filePath, signal) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const hash = createHash('sha256')
+    const stream = createReadStream(filePath)
+    const onAbort = () => {
+      stream.destroy(signal?.reason ?? new Error('上传已取消'))
+    }
+    if (signal?.aborted) {
+      stream.destroy()
+      rejectPromise(signal.reason ?? new Error('上传已取消'))
+      return
+    }
+    signal?.addEventListener?.('abort', onAbort, { once: true })
+    stream.on('data', (chunk) => hash.update(chunk))
+    stream.on('error', (error) => {
+      signal?.removeEventListener?.('abort', onAbort)
+      rejectPromise(error)
+    })
+    stream.on('end', () => {
+      signal?.removeEventListener?.('abort', onAbort)
+      resolvePromise(hash.digest('hex'))
+    })
+  })
+}
+
+/** 上传本地文件到移动云盘指定目录（流式哈希 + 按分片读取上传，避免大文件 OOM）。 */
 export async function uploadDriveFile({
   authorization,
   localPath,
@@ -673,19 +836,120 @@ export async function uploadDriveFile({
   const resolvedLocal = resolve(rawLocal)
   const info = await stat(resolvedLocal)
   if (!info.isFile()) throw new Error(`不是普通文件：${resolvedLocal}`)
-  const data = await readFile(resolvedLocal)
-  if (!data.length) throw new Error(`要上传的文件是空的：${resolvedLocal}`)
-  const fileName = String(remoteName ?? '').trim() || basename(resolvedLocal)
-  return uploadDriveBuffer({
+  const size = info.size
+  if (!size) throw new Error(`要上传的文件是空的：${resolvedLocal}`)
+  if (size > MAX_LOCAL_UPLOAD_BYTES) {
+    throw new Error(`本地文件过大（${formatBytes(size)}），超过单文件上传上限（${formatBytes(MAX_LOCAL_UPLOAD_BYTES)}）`)
+  }
+  const cleanName = String(remoteName ?? '').trim() || basename(resolvedLocal)
+  if (hasPathSeparator(cleanName)) throw new Error(`文件名不能包含路径分隔符：${cleanName}`)
+
+  let targetParentId = String(parentFileId ?? '').trim()
+  let targetParentPath = ''
+  if (!targetParentId) {
+    const dirNode = await resolveCloudPath({ authorization, path: remoteDir || '/', signal, fetchImpl })
+    if (dirNode.type !== 'folder') throw new Error(`目标目录 "${dirNode.path}" 不是文件夹`)
+    targetParentId = dirNode.fileId
+    targetParentPath = dirNode.path
+  }
+
+  const contentHash = await sha256File(resolvedLocal, signal)
+  const partCount = Math.max(1, Math.ceil(size / UPLOAD_PART_SIZE))
+  const partInfos = []
+  for (let i = 0; i < partCount; i += 1) {
+    const partOffset = i * UPLOAD_PART_SIZE
+    const partSize = Math.min(UPLOAD_PART_SIZE, size - partOffset)
+    partInfos.push({
+      partNumber: i + 1,
+      partSize,
+      parallelHashCtx: { partOffset },
+    })
+  }
+
+  const safeRenameMode = RENAME_MODE_ALLOWED.has(renameMode) ? renameMode : 'auto_rename'
+  const created = await postDriveJson(`${ENDPOINTS.personal}/hcy/file/create`, {
     authorization,
-    data,
-    fileName,
-    remoteDir,
-    parentFileId,
-    renameMode,
+    body: {
+      parentFileId: targetParentId,
+      name: cleanName,
+      type: 'file',
+      size,
+      contentType: 'application/octet-stream',
+      contentHashAlgorithm: 'SHA256',
+      contentHash,
+      parallelUpload: false,
+      partInfos: partInfos.slice(0, 100),
+      fileRenameMode: safeRenameMode,
+    },
     signal,
     fetchImpl,
   })
+
+  const createdData = created.data || {}
+  let fileId = String(createdData.fileId ?? '')
+  let uploadId = String(createdData.uploadId ?? '')
+  const rapid = !!createdData.rapidUpload || !!createdData.exist
+
+  if (!rapid) {
+    const uploadedParts = Array.isArray(createdData.partInfos) ? createdData.partInfos : []
+    if (!uploadedParts.length) {
+      throw new UpstreamError('云盘上传接口既未秒传也未返回分片上传地址')
+    }
+    const handle = await open(resolvedLocal, 'r')
+    try {
+      for (let i = 0; i < partInfos.length; i += 1) {
+        let partTarget = uploadedParts.find((entry) => Number(entry?.partNumber) === i + 1)
+        if (!partTarget && i >= 100) {
+          const batch = partInfos.slice(i, i + 100)
+          const more = await postDriveJson(`${ENDPOINTS.personal}/hcy/file/getUploadUrl`, {
+            authorization,
+            body: { fileId, uploadId, partInfos: batch },
+            signal,
+            fetchImpl,
+          })
+          const moreParts = Array.isArray(more?.data?.partInfos) ? more.data.partInfos : []
+          uploadedParts.push(...moreParts)
+          partTarget = uploadedParts.find((entry) => Number(entry?.partNumber) === i + 1)
+        }
+        const uploadUrl = assertSafeHttpUrl(partTarget?.uploadUrl || partTarget?.url || '', `第 ${i + 1} 个分片上传地址`)
+        if (!uploadId && partTarget?.uploadId) uploadId = String(partTarget.uploadId)
+        if (!fileId && partTarget?.fileId) fileId = String(partTarget.fileId)
+        const partOffset = partInfos[i].parallelHashCtx.partOffset
+        const partSize = partInfos[i].partSize
+        const chunk = Buffer.allocUnsafe(partSize)
+        const { bytesRead } = await handle.read(chunk, 0, partSize, partOffset)
+        const put = await fetchImpl(uploadUrl, {
+          method: 'PUT',
+          headers: { 'content-type': 'application/octet-stream' },
+          body: chunk.subarray(0, bytesRead),
+          signal,
+        })
+        if (!put.ok) {
+          const detail = await put.text().catch(() => '')
+          throw new UpstreamError(`分片 ${i + 1} 上传失败：HTTP ${put.status} ${detail.slice(0, 120)}`, { status: put.status })
+        }
+      }
+    } finally {
+      await handle.close().catch(() => {})
+    }
+    await postDriveJson(`${ENDPOINTS.personal}/hcy/file/complete`, {
+      authorization,
+      body: { fileId, uploadId, contentHash, contentHashAlgorithm: 'SHA256', size },
+      signal,
+      fetchImpl,
+    })
+  }
+
+  if (!fileId) throw new UpstreamError('上传完成但接口未返回 fileId')
+  const finalName = String(createdData.fileName || createdData.name || cleanName)
+  return {
+    fileId,
+    name: finalName,
+    size,
+    rapid,
+    parentFileId: targetParentId,
+    path: targetParentPath ? joinCloudPath(targetParentPath, finalName) : '',
+  }
 }
 
 /** 在云盘创建文件夹。 */
@@ -944,14 +1208,14 @@ export async function createShareLink({
   fileIds,
   folderIds,
   name = '',
-  encrypted = false,
-  expiresDays = 0,
+  encrypted = true,
+  expiresDays = 7,
   viewers = [],
   signal,
   fetchImpl = fetch,
 }) {
   const account = resolveAccountPhone(authorization)
-  const days = Number(expiresDays ?? 0)
+  const days = Number(expiresDays ?? 7)
   if (!SHARE_EXPIRY_ALLOWED.has(days)) {
     throw new Error(`分享有效期仅支持 0（永久）、1（1天）或 7（7天），当前传入 ${expiresDays}`)
   }
