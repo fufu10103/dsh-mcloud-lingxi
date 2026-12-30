@@ -15,6 +15,43 @@ function prefsPath() {
   return join(home, '.mcloud-lingxi-prefs.json')
 }
 
+/** 规范化云盘允许路径条目（不允许 `..`，自动补前导 `/`）。 */
+function normalizeAllowedPathEntry(raw) {
+  const text = String(raw ?? '').trim().split(String.fromCharCode(92)).join('/')
+  if (!text) return ''
+  if (text === '/') return '/'
+  const parts = text.split('/').filter((segment) => segment.length > 0)
+  if (!parts.length) return '/'
+  for (const segment of parts) {
+    if (segment === '.' || segment === '..') return ''
+  }
+  return `/${parts.join('/')}`
+}
+
+/** 规范化账号池元数据（仅存非敏感元数据，绝不写入明文令牌）。 */
+function normalizeAccounts(rawList) {
+  if (!Array.isArray(rawList)) return undefined
+  const out = []
+  const seen = new Set()
+  for (let index = 0; index < rawList.length; index += 1) {
+    const item = rawList[index]
+    if (!item || typeof item !== 'object') continue
+    const id = String(item.id ?? '').trim()
+    if (!id || !/^[A-Za-z0-9_-]{1,48}$/.test(id) || seen.has(id)) continue
+    const credentialRef = String(item.credentialRef ?? '').trim()
+    if (!credentialRef || !/^[A-Za-z0-9_:-]{1,96}$/.test(credentialRef)) continue
+    seen.add(id)
+    out.push({
+      id,
+      label: String(item.label ?? '').trim().slice(0, 64),
+      credentialRef,
+      enabled: item.enabled !== false,
+      priority: Number.isFinite(Number(item.priority)) ? Math.trunc(Number(item.priority)) : index,
+    })
+  }
+  return out
+}
+
 /** 只保留认识的键，避免把脏数据写回。 */
 function normalize(raw) {
   const out = {}
@@ -23,6 +60,17 @@ function normalize(raw) {
     if (typeof raw.showModelDetail === 'boolean') out.showModelDetail = raw.showModelDetail
     if (typeof raw.enableDriveTools === 'boolean') out.enableDriveTools = raw.enableDriveTools
     if (typeof raw.driveReadOnly === 'boolean') out.driveReadOnly = raw.driveReadOnly
+    if (typeof raw.webSearchEnabled === 'boolean') out.webSearchEnabled = raw.webSearchEnabled
+    if (typeof raw.autoFailover === 'boolean') out.autoFailover = raw.autoFailover
+    if (typeof raw.defaultDriveAccountId === 'string') {
+      out.defaultDriveAccountId = raw.defaultDriveAccountId.trim().slice(0, 48)
+    }
+    if (Array.isArray(raw.driveAllowedPaths)) {
+      const cleaned = [...new Set(raw.driveAllowedPaths.map(normalizeAllowedPathEntry).filter(Boolean))]
+      out.driveAllowedPaths = cleaned.includes('/') ? [] : cleaned
+    }
+    const accounts = normalizeAccounts(raw.accounts)
+    if (accounts !== undefined) out.accounts = accounts
     if (Array.isArray(raw.enabledModels)) out.enabledModels = raw.enabledModels.filter((id) => typeof id === 'string')
     if (raw.modelRatios && typeof raw.modelRatios === 'object' && !Array.isArray(raw.modelRatios)) {
       const ratios = {}

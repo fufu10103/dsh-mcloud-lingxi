@@ -9,6 +9,7 @@
  * - `mcloud_drive_share`（查/写）：查看分享列表、创建分享外链、取消分享
  */
 
+import { createHash } from 'node:crypto'
 import { existsSync, realpathSync } from 'node:fs'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 
@@ -24,6 +25,7 @@ import {
   listRecycleBin,
   listShareLinks,
   moveDriveItems,
+  normalizeCloudPath,
   readDriveTextFile,
   renameDriveItem,
   restoreRecycleBinItems,
@@ -81,12 +83,38 @@ function resolveHostPath(inputPath, exec) {
   return target
 }
 
+/** 规范化云盘目录白名单（空数组或含 `/` 表示不限制）。 */
+export function normalizeAllowedPaths(rawList) {
+  if (!Array.isArray(rawList)) return []
+  const out = []
+  const seen = new Set()
+  for (const raw of rawList) {
+    const text = String(raw ?? '').trim()
+    if (!text) continue
+    const normalized = normalizeCloudPath(text)
+    if (normalized === '/') return []
+    if (!seen.has(normalized)) {
+      seen.add(normalized)
+      out.push(normalized)
+    }
+  }
+  return out
+}
+
+/** 检查目标云盘路径是否落在允许的目录白名单内。 */
+export function isCloudPathAllowed(candidatePath, allowedPaths) {
+  const roots = normalizeAllowedPaths(allowedPaths)
+  if (!roots.length) return true
+  const normalized = normalizeCloudPath(candidatePath || '/')
+  return roots.some((root) => normalized === root || normalized.startsWith(`${root}/`))
+}
+
 function assertEnabled(getPolicy) {
   const policy = getPolicy()
   if (!policy.enabled) {
     throw new Error('移动云盘工具已在「设置 → 移动云盘 → 云盘」中关闭')
   }
-  return policy
+  return { ...policy, allowedPaths: normalizeAllowedPaths(policy.allowedPaths) }
 }
 
 function assertWritable(getPolicy) {
@@ -94,6 +122,66 @@ function assertWritable(getPolicy) {
   if (policy.readOnly) {
     throw new Error('移动云盘当前处于只读保护模式，禁止上传/修改/移入回收站；可在「设置 → 移动云盘 → 云盘」关闭只读保护')
   }
+  return policy
+}
+
+function authScopeKey(authorization) {
+  return createHash('sha256').update(String(authorization ?? '')).digest('hex').slice(0, 16)
+}
+
+const VERIFIED_ID_LIMIT = 2000
+
+function rememberVerifiedPath(verifiedByAuth, authorization, fileId, cloudPath) {
+  const id = String(fileId ?? '').trim()
+  const rawPath = String(cloudPath ?? '').trim()
+  if (!id || id === '/' || !rawPath || !rawPath.startsWith('/')) return
+  let normalized
+  try { normalized = normalizeCloudPath(rawPath) } catch { return }
+  const key = authScopeKey(authorization)
+  let bucket = verifiedByAuth.get(key)
+  if (!bucket) {
+    bucket = new Map()
+    verifiedByAuth.set(key, bucket)
+  }
+  bucket.delete(id)
+  bucket.set(id, normalized)
+  while (bucket.size > VERIFIED_ID_LIMIT) {
+    const oldest = bucket.keys().next().value
+    if (oldest === undefined) break
+    bucket.delete(oldest)
+  }
+}
+
+function lookupVerifiedPath(verifiedByAuth, authorization, fileId) {
+  const id = String(fileId ?? '').trim()
+  if (!id) return ''
+  return verifiedByAuth.get(authScopeKey(authorization))?.get(id) || ''
+}
+
+function assertAllowedCloudPath(candidatePath, allowedPaths, label = '云盘路径') {
+  if (!allowedPaths.length) return
+  const raw = String(candidatePath ?? '').trim()
+  if (!raw) {
+    throw new Error(`移动云盘已启用目录白名单（仅允许：${allowedPaths.join('、')}），请显式传入白名单内的${label}`)
+  }
+  const normalized = normalizeCloudPath(raw)
+  if (!isCloudPathAllowed(normalized, allowedPaths)) {
+    throw new Error(`${label} "${normalized}" 不在允许访问的云盘目录白名单内（仅允许：${allowedPaths.join('、')}）`)
+  }
+}
+
+function assertAllowedFileId(verifiedByAuth, authorization, fileId, allowedPaths, label = 'fileId') {
+  if (!allowedPaths.length) return ''
+  const id = String(fileId ?? '').trim()
+  if (!id) return ''
+  if (id === '/') {
+    throw new Error(`移动云盘已启用目录白名单（仅允许：${allowedPaths.join('、')}），禁止访问根目录 "/"`)
+  }
+  const knownPath = lookupVerifiedPath(verifiedByAuth, authorization, id)
+  if (!knownPath || !isCloudPathAllowed(knownPath, allowedPaths)) {
+    throw new Error(`目录白名单已开启（仅允许：${allowedPaths.join('、')}），未确认归属路径的 ${label} "${id}" 已拒绝访问；请改用白名单内的 path 参数，或先浏览白名单目录`)
+  }
+  return knownPath
 }
 
 /**
@@ -104,6 +192,20 @@ function assertWritable(getPolicy) {
  * @param options.fetchImpl 可选自定义 fetch（供离线测试注入）。
  */
 export function createDriveTools({ readAuthorization, getPolicy, fetchImpl = fetch }) {
+  /** 按账号记录经白名单校验确认过的 fileId -> 云盘绝对路径，供后续按 ID 操作复用。 */
+  const verifiedByAuth = new Map()
+
+  const recordItems = (authorization, basePath, items) => {
+    if (!basePath || !basePath.startsWith('/')) return
+    for (const item of Array.isArray(items) ? items : []) {
+      if (!item?.fileId) continue
+      const itemPath = item.path && item.path.startsWith('/')
+        ? item.path
+        : basePath === '/' ? `/${item.name}` : `${basePath}/${item.name}`
+      rememberVerifiedPath(verifiedByAuth, authorization, item.fileId, itemPath)
+    }
+  }
+
   const browseTool = {
     name: 'mcloud_drive_browse',
     host: 'independent',
@@ -168,14 +270,25 @@ export function createDriveTools({ readAuthorization, getPolicy, fetchImpl = fet
       return { card: 'generic', title: `浏览移动云盘：${args?.path || args?.fileId || '/'}`, kind: 'read', rawInput: args }
     },
     async execute(args, exec) {
-      assertEnabled(getPolicy)
+      const policy = assertEnabled(getPolicy)
+      const allowedPaths = policy.allowedPaths
       const authorization = await readAuthorization()
       const signal = exec?.signal
       if (args.action === 'quota') {
-        return getDiskQuota({ authorization, signal, fetchImpl })
+        const quota = await getDiskQuota({ authorization, signal, fetchImpl })
+        return allowedPaths.length ? { ...quota, allowedPaths } : quota
       }
       if (args.action === 'list') {
-        return listDrive({
+        let knownPath = ''
+        if (allowedPaths.length) {
+          if (args.fileId) {
+            knownPath = assertAllowedFileId(verifiedByAuth, authorization, args.fileId, allowedPaths, 'fileId')
+            if (args.path) assertAllowedCloudPath(args.path, allowedPaths, '目录路径')
+          } else {
+            assertAllowedCloudPath(args.path, allowedPaths, '目录路径')
+          }
+        }
+        const listed = await listDrive({
           authorization,
           path: args.path,
           fileId: args.fileId,
@@ -186,20 +299,44 @@ export function createDriveTools({ readAuthorization, getPolicy, fetchImpl = fet
           signal,
           fetchImpl,
         })
+        const resolvedBase = listed.folder?.path || knownPath || (args.path ? normalizeCloudPath(args.path) : '')
+        if (resolvedBase) {
+          rememberVerifiedPath(verifiedByAuth, authorization, listed.folder?.fileId, resolvedBase)
+          recordItems(authorization, resolvedBase, listed.items)
+        }
+        return listed
       }
       if (args.action === 'search') {
-        return searchDrive({
+        let searchPath = args.path
+        if (allowedPaths.length) {
+          if (args.fileId) {
+            const knownPath = assertAllowedFileId(verifiedByAuth, authorization, args.fileId, allowedPaths, 'fileId')
+            searchPath = knownPath
+          } else {
+            assertAllowedCloudPath(args.path, allowedPaths, '搜索起始目录')
+          }
+        }
+        const res = await searchDrive({
           authorization,
           query: args.query,
-          path: args.path,
+          path: searchPath,
           fileId: args.fileId,
           maxDepth: args.maxDepth,
           maxResults: args.maxResults,
           signal,
           fetchImpl,
         })
+        for (const match of res.matches || []) {
+          if (match?.fileId && match?.path && match.path.startsWith('/')) {
+            rememberVerifiedPath(verifiedByAuth, authorization, match.fileId, match.path)
+          }
+        }
+        return res
       }
       if (args.action === 'trash_list') {
+        if (allowedPaths.length) {
+          throw new Error(`移动云盘已启用目录白名单（仅允许：${allowedPaths.join('、')}），回收站覆盖全盘，暂不允许 Agent 访问`)
+        }
         return listRecycleBin({
           authorization,
           pageCursor: args.pageCursor,
@@ -257,8 +394,13 @@ export function createDriveTools({ readAuthorization, getPolicy, fetchImpl = fet
       return { card: 'generic', title: `读取云盘文本：${target}`, kind: 'read', rawInput: args }
     },
     async execute(args, exec) {
-      assertEnabled(getPolicy)
+      const policy = assertEnabled(getPolicy)
+      const allowedPaths = policy.allowedPaths
       const authorization = await readAuthorization()
+      if (allowedPaths.length) {
+        if (args.fileId) assertAllowedFileId(verifiedByAuth, authorization, args.fileId, allowedPaths, 'fileId')
+        else assertAllowedCloudPath(args.path, allowedPaths, '文件路径')
+      }
       const signal = exec?.signal
       if (args.action === 'link') {
         return getDownloadUrl({ authorization, fileId: args.fileId, path: args.path, signal, fetchImpl })
@@ -331,10 +473,19 @@ export function createDriveTools({ readAuthorization, getPolicy, fetchImpl = fet
       rawInput: args,
     }),
     async execute(args, exec) {
-      assertWritable(getPolicy)
+      const policy = assertWritable(getPolicy)
+      const allowedPaths = policy.allowedPaths
       const authorization = await readAuthorization()
+      let knownParent = ''
+      if (allowedPaths.length) {
+        if (args.parentFileId) {
+          knownParent = assertAllowedFileId(verifiedByAuth, authorization, args.parentFileId, allowedPaths, 'parentFileId')
+        } else {
+          assertAllowedCloudPath(args.remoteDir, allowedPaths, '上传目录')
+        }
+      }
       const localPath = resolveHostPath(args.localPath, exec)
-      return uploadDriveFile({
+      const uploaded = await uploadDriveFile({
         authorization,
         localPath,
         remoteDir: args.remoteDir,
@@ -344,6 +495,9 @@ export function createDriveTools({ readAuthorization, getPolicy, fetchImpl = fet
         signal: exec?.signal,
         fetchImpl,
       })
+      const base = uploaded.path || (knownParent && uploaded.name ? `${knownParent}/${uploaded.name}` : '')
+      if (uploaded.fileId && base) rememberVerifiedPath(verifiedByAuth, authorization, uploaded.fileId, base)
+      return uploaded
     },
   }
 
@@ -414,11 +568,20 @@ export function createDriveTools({ readAuthorization, getPolicy, fetchImpl = fet
       return { card: 'generic', title: `整理移动云盘 (${action || ''})`, kind, rawInput: args }
     },
     async execute(args, exec) {
-      assertWritable(getPolicy)
+      const policy = assertWritable(getPolicy)
+      const allowedPaths = policy.allowedPaths
       const authorization = await readAuthorization()
       const signal = exec?.signal
       if (args.action === 'mkdir') {
-        return createDriveFolder({
+        let knownParent = ''
+        if (allowedPaths.length) {
+          if (args.parentFileId) {
+            knownParent = assertAllowedFileId(verifiedByAuth, authorization, args.parentFileId, allowedPaths, 'parentFileId')
+          } else {
+            assertAllowedCloudPath(args.parentPath, allowedPaths, '父目录')
+          }
+        }
+        const created = await createDriveFolder({
           authorization,
           name: args.name,
           parentPath: args.parentPath,
@@ -427,8 +590,15 @@ export function createDriveTools({ readAuthorization, getPolicy, fetchImpl = fet
           signal,
           fetchImpl,
         })
+        const base = created.path || (knownParent && created.name ? `${knownParent}/${created.name}` : '')
+        if (created.fileId && base) rememberVerifiedPath(verifiedByAuth, authorization, created.fileId, base)
+        return created
       }
       if (args.action === 'rename') {
+        if (allowedPaths.length) {
+          if (args.fileId) assertAllowedFileId(verifiedByAuth, authorization, args.fileId, allowedPaths, 'fileId')
+          else assertAllowedCloudPath(args.path, allowedPaths, '目标路径')
+        }
         return renameDriveItem({
           authorization,
           fileId: args.fileId,
@@ -443,6 +613,12 @@ export function createDriveTools({ readAuthorization, getPolicy, fetchImpl = fet
       const paths = Array.isArray(args.paths) ? [...args.paths] : []
       if (args.path) paths.push(args.path)
       if (args.action === 'move') {
+        if (allowedPaths.length) {
+          for (const id of fileIds) assertAllowedFileId(verifiedByAuth, authorization, id, allowedPaths, 'fileId')
+          for (const p of paths) assertAllowedCloudPath(p, allowedPaths, '源路径')
+          if (args.toParentFileId) assertAllowedFileId(verifiedByAuth, authorization, args.toParentFileId, allowedPaths, 'toParentFileId')
+          else assertAllowedCloudPath(args.toParentPath, allowedPaths, '目标目录')
+        }
         return moveDriveItems({
           authorization,
           fileIds,
@@ -454,6 +630,12 @@ export function createDriveTools({ readAuthorization, getPolicy, fetchImpl = fet
         })
       }
       if (args.action === 'copy') {
+        if (allowedPaths.length) {
+          for (const id of fileIds) assertAllowedFileId(verifiedByAuth, authorization, id, allowedPaths, 'fileId')
+          for (const p of paths) assertAllowedCloudPath(p, allowedPaths, '源路径')
+          if (args.toParentFileId) assertAllowedFileId(verifiedByAuth, authorization, args.toParentFileId, allowedPaths, 'toParentFileId')
+          else assertAllowedCloudPath(args.toParentPath, allowedPaths, '目标目录')
+        }
         return copyDriveItems({
           authorization,
           fileIds,
@@ -465,9 +647,16 @@ export function createDriveTools({ readAuthorization, getPolicy, fetchImpl = fet
         })
       }
       if (args.action === 'trash') {
+        if (allowedPaths.length) {
+          for (const id of fileIds) assertAllowedFileId(verifiedByAuth, authorization, id, allowedPaths, 'fileId')
+          for (const p of paths) assertAllowedCloudPath(p, allowedPaths, '目标路径')
+        }
         return trashDriveItems({ authorization, fileIds, paths, signal, fetchImpl })
       }
       if (args.action === 'restore') {
+        if (allowedPaths.length) {
+          throw new Error(`移动云盘已启用目录白名单（仅允许：${allowedPaths.join('、')}），回收站还原可能恢复到白名单之外的原目录，暂不允许 Agent 执行`)
+        }
         return restoreRecycleBinItems({ authorization, fileIds, signal, fetchImpl })
       }
       throw new Error(`不支持的 manage action：${args.action}`)
@@ -577,7 +766,8 @@ export function createDriveTools({ readAuthorization, getPolicy, fetchImpl = fet
           fetchImpl,
         })
       }
-      assertWritable(getPolicy)
+      const policy = assertWritable(getPolicy)
+      const allowedPaths = policy.allowedPaths
       const authorization = await readAuthorization()
       const signal = exec?.signal
       if (args.action === 'create') {
@@ -587,6 +777,11 @@ export function createDriveTools({ readAuthorization, getPolicy, fetchImpl = fet
         if (args.fileId) fileIds.push(args.fileId)
         const folderIds = Array.isArray(args.folderIds) ? [...args.folderIds] : []
         if (args.folderId) folderIds.push(args.folderId)
+        if (allowedPaths.length) {
+          for (const p of paths) assertAllowedCloudPath(p, allowedPaths, '分享路径')
+          for (const id of fileIds) assertAllowedFileId(verifiedByAuth, authorization, id, allowedPaths, 'fileId')
+          for (const id of folderIds) assertAllowedFileId(verifiedByAuth, authorization, id, allowedPaths, 'folderId')
+        }
         return createShareLink({
           authorization,
           paths,

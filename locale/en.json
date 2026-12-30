@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "China Mobile Cloud Lingxi",
-    "description": "Brings China Mobile Cloud's Lingxi AI and personal Cloud Drive into DeepSeek Harness. Sign in once by phone number or Basic token to use Lingxi models in the picker, open the sidebar visual Cloud Drive browser, and let any model browse, search, download, upload, organize, share, and restore recycle-bin items with read-only protection and /mcloud-ls.",
+    "description": "Brings China Mobile Cloud's Lingxi AI and personal Cloud Drive into DeepSeek Harness. Supports multi-account pooling with automatic failover, token expiry warnings, toggleable web search, direct cloud file references without re-uploading, chat attachment cleanup, 5 Drive agent tools with directory whitelist and read-only protection, /mcloud-ls, and a sidebar visual Drive panel with online preview, batch move/copy, and drag-and-drop chunked upload up to 512 MB.",
     "detail": "docs/DETAIL.md"
   },
   "provider": {

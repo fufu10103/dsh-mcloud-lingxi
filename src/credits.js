@@ -43,10 +43,18 @@ export function createCreditReader({ ttlMs = 60_000 } = {}) {
     }
   }
 
+  /** 只读查看缓存内尚未过期的余额（不触发上游请求），供多账号路由避开已知耗尽账号。 */
+  function peekBalance(authorization) {
+    const hit = cache.get(creditKeyOf(authorization))
+    if (!hit || Date.now() - hit.at >= ttlMs) return undefined
+    const bal = Number(hit.value?.balance)
+    return Number.isFinite(bal) ? bal : undefined
+  }
+
   /** 丢掉某凭据的缓存（重新登录/令牌更新后调用）。 */
   function invalidate(authorization) {
     cache.delete(creditKeyOf(authorization))
   }
 
-  return { read, invalidate }
+  return { read, peekBalance, invalidate }
 }

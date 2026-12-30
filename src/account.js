@@ -204,12 +204,16 @@ export async function resolveModelCode({ authorization, model, signal, fetchImpl
  *
  * @returns whether a switch request was made.
  */
-export async function ensureActiveModel({ authorization, modelCode, thinking, signal, fetchImpl = fetch }) {
+export async function ensureActiveModel({ authorization, modelCode, thinking, webSearch, signal, fetchImpl = fetch }) {
   const key = cacheKeyOf(authorization)
-  if (recall(activeModelCache, key) === modelCode) return false
+  const cached = recall(activeModelCache, key)
+  const cachedCode = typeof cached === 'string' ? cached : cached?.modelCode
+  const cachedSearch = typeof cached === 'object' && cached ? cached.webSearch : undefined
+  const searchMatches = webSearch === undefined || cachedSearch === undefined || cachedSearch === !!webSearch
+  if (cachedCode === modelCode && searchMatches) return false
   const userId = await ensureUserId({ authorization, signal, fetchImpl })
-  await switchModel({ authorization, userId, modelType: modelCode, thinking, signal, fetchImpl })
-  remember(activeModelCache, key, modelCode)
+  await switchModel({ authorization, userId, modelType: modelCode, thinking, webSearch, signal, fetchImpl })
+  remember(activeModelCache, key, { modelCode, webSearch: webSearch === undefined ? cachedSearch : !!webSearch })
   return true
 }
 
@@ -222,7 +226,9 @@ export async function ensureActiveModel({ authorization, modelCode, thinking, si
 export function observeActiveModel({ authorization, modelCode }) {
   if (!modelCode) return
   const key = cacheKeyOf(authorization)
-  if (recall(activeModelCache, key) === modelCode) remember(activeModelCache, key, modelCode)
+  const cached = recall(activeModelCache, key)
+  const cachedCode = typeof cached === 'string' ? cached : cached?.modelCode
+  if (cachedCode === modelCode) remember(activeModelCache, key, cached)
 }
 
 /**
@@ -232,6 +238,11 @@ export function observeActiveModel({ authorization, modelCode }) {
  * otherwise interleave and leave one of them answering as the other.
  */
 const accountQueues = new Map()
+
+/** Whether this account currently holds the switch-to-headers lock. */
+export function isAccountBusy(authorization) {
+  return accountQueues.has(cacheKeyOf(authorization))
+}
 
 export function runAccountExclusive(authorization, task) {
   const key = cacheKeyOf(authorization)

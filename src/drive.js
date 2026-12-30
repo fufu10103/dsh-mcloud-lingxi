@@ -1378,3 +1378,196 @@ export async function cancelShareLinks({ authorization, linkIds, signal, fetchIm
   assertOutlinkResult(payload)
   return { cancelledIds: unique }
 }
+
+export const CHAT_ATTACHMENTS_FOLDER = '/AI空间/AI助手/对话文件'
+
+const PREVIEW_IMAGE_TYPES = Object.freeze({
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
+})
+
+const PREVIEW_TEXT_EXTS = new Set([
+  '.txt', '.md', '.markdown', '.json', '.jsonl', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx',
+  '.py', '.css', '.scss', '.html', '.htm', '.xml', '.yml', '.yaml', '.csv', '.tsv', '.log',
+  '.sh', '.bash', '.ps1', '.bat', '.ini', '.conf', '.cfg', '.toml', '.sql', '.go', '.rs',
+  '.java', '.kt', '.c', '.h', '.cpp', '.hpp', '.vue', '.svelte', '.gitignore',
+])
+
+/** 判断文件名是否支持面板在线预览（仅允许安全位图与文本/代码，不直接渲染 SVG 以防脚本注入）。 */
+export function classifyPreviewFile(name = '') {
+  const raw = String(name ?? '').trim().toLowerCase()
+  const dot = raw.lastIndexOf('.')
+  const ext = dot >= 0 ? raw.slice(dot) : ''
+  if (ext && PREVIEW_IMAGE_TYPES[ext]) {
+    return { kind: 'image', mediaType: PREVIEW_IMAGE_TYPES[ext] }
+  }
+  if (ext && PREVIEW_TEXT_EXTS.has(ext)) {
+    return { kind: 'text', mediaType: 'text/plain; charset=utf-8' }
+  }
+  return { kind: 'unsupported', mediaType: '' }
+}
+
+/** 读取云盘文件在线预览数据（图片返回有界二进制，文本返回截断安全的 UTF-8 内容）。 */
+export async function readDrivePreview({
+  authorization,
+  fileId,
+  path,
+  name = '',
+  maxTextBytes = 128 * 1024,
+  maxImageBytes = 10 * 1024 * 1024,
+  signal,
+  fetchImpl = fetch,
+}) {
+  const label = String(name || path || '').trim()
+  const kindInfo = classifyPreviewFile(label)
+  if (kindInfo.kind === 'unsupported') {
+    return {
+      kind: 'unsupported',
+      fileId: String(fileId ?? ''),
+      name: label,
+      message: '暂不支持在线预览该格式文件，请点击下载查看。',
+    }
+  }
+  if (kindInfo.kind === 'text') {
+    const data = await readDriveTextFile({
+      authorization,
+      fileId,
+      path,
+      maxBytes: maxTextBytes,
+      signal,
+      fetchImpl,
+    })
+    return {
+      kind: 'text',
+      fileId: data.fileId,
+      name: data.name || label,
+      size: data.size,
+      truncated: data.truncated,
+      text: data.text,
+    }
+  }
+  const limit = Math.min(16 * 1024 * 1024, Math.max(64 * 1024, Math.trunc(Number(maxImageBytes) || 10 * 1024 * 1024)))
+  const link = await getDownloadUrl({ authorization, fileId, path, signal, fetchImpl })
+  const fetched = await fetchBoundedBytes(link.url, { maxBytes: limit, signal, fetchImpl })
+  if (fetched.oversized || fetched.truncated) {
+    throw new Error(`图片超过在线预览上限（${formatBytes(limit)}），请直接下载查看`)
+  }
+  return {
+    kind: 'image',
+    fileId: link.fileId,
+    name: link.name || label,
+    mediaType: kindInfo.mediaType,
+    size: fetched.buffer.length,
+    buffer: fetched.buffer,
+  }
+}
+
+/**
+ * 扫描或清理灵犀对话自动上传的临时附件（`/AI空间/AI助手/对话文件`）。
+ * 仅处理普通文件且只移入回收站，绝不做永久删除。
+ */
+export async function cleanupChatAttachments({
+  authorization,
+  olderThanDays = 0,
+  dryRun = false,
+  now = Date.now(),
+  signal,
+  fetchImpl = fetch,
+}) {
+  const days = Math.max(0, Number(olderThanDays) || 0)
+  let folder
+  try {
+    folder = await resolveCloudPath({ authorization, path: CHAT_ATTACHMENTS_FOLDER, signal, fetchImpl })
+  } catch (error) {
+    if (/云盘路径不存在/.test(String(error?.message ?? ''))) {
+      return {
+        folderExists: false,
+        folderPath: CHAT_ATTACHMENTS_FOLDER,
+        olderThanDays: days,
+        totalCount: 0,
+        totalBytes: 0,
+        totalText: '0 B',
+        matchedCount: 0,
+        matchedBytes: 0,
+        matchedText: '0 B',
+        trashedIds: [],
+        truncated: false,
+        items: [],
+      }
+    }
+    throw error
+  }
+  if (folder.type !== 'folder') {
+    throw new Error(`"${CHAT_ATTACHMENTS_FOLDER}" 不是文件夹`)
+  }
+
+  const files = []
+  let cursor = ''
+  const cursors = new Set()
+  let truncated = false
+  for (let page = 0; page < MAX_FOLDER_PAGES; page += 1) {
+    if (signal?.aborted) throw signal.reason ?? new Error('操作已取消')
+    cursors.add(cursor)
+    const listed = await listFolder({
+      authorization,
+      parentFileId: folder.fileId,
+      pageCursor: cursor,
+      pageSize: DEFAULT_PAGE_SIZE,
+      parentPath: CHAT_ATTACHMENTS_FOLDER,
+      signal,
+      fetchImpl,
+    })
+    for (const item of listed.items) {
+      if (item.type === 'file') files.push(item)
+    }
+    if (!listed.nextPageCursor) break
+    cursor = listed.nextPageCursor
+    if (cursors.has(cursor) || page + 1 >= MAX_FOLDER_PAGES) {
+      truncated = true
+      break
+    }
+  }
+
+  const cutoff = days > 0 ? now - days * 24 * 60 * 60 * 1000 : null
+  const matched = cutoff === null
+    ? files
+    : files.filter((item) => {
+      const ts = Date.parse(item.updatedAt || item.createdAt || '')
+      return Number.isFinite(ts) && ts <= cutoff
+    })
+
+  const totalBytes = files.reduce((sum, item) => sum + (Number(item.size) || 0), 0)
+  const matchedBytes = matched.reduce((sum, item) => sum + (Number(item.size) || 0), 0)
+  const trashedIds = []
+  if (!dryRun && matched.length > 0) {
+    for (let i = 0; i < matched.length; i += 100) {
+      const batch = matched.slice(i, i + 100).map((item) => item.fileId)
+      const res = await trashDriveItems({ authorization, fileIds: batch, signal, fetchImpl })
+      trashedIds.push(...(res.trashedIds || []))
+    }
+  }
+
+  return {
+    folderExists: true,
+    folderPath: CHAT_ATTACHMENTS_FOLDER,
+    olderThanDays: days,
+    totalCount: files.length,
+    totalBytes,
+    totalText: formatBytes(totalBytes),
+    matchedCount: matched.length,
+    matchedBytes,
+    matchedText: formatBytes(matchedBytes),
+    trashedIds,
+    truncated,
+    items: matched.slice(0, 50).map((item) => ({
+      fileId: item.fileId,
+      name: item.name,
+      size: item.size,
+      updatedAt: item.updatedAt || item.createdAt,
+    })),
+  }
+}

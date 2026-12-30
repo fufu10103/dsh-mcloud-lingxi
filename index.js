@@ -14,20 +14,34 @@
  * environment, so a deployment can supply the token that way instead.
  */
 
+import { randomBytes } from 'node:crypto'
+import { mkdtemp, open as fsOpen, rm as fsRm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import z from '@deepseek-ai/schemastery'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 
 import { MCloudAdapter, PROVIDER_ID } from './src/adapter.js'
-import { accountLabel, isExpired, maskPhone, normalizeCredential } from './src/credential.js'
+import { accountLabel, isExpired, maskPhone, normalizeCredential, tokenExpiryInfo } from './src/credential.js'
 import { formatTokens } from './src/format.js'
-import { accountModels, ensureUserId, forgetAccount } from './src/account.js'
+import { accountModels, ensureUserId, forgetAccount, isAccountBusy } from './src/account.js'
 import { browserLoginAvailable, SIGN_IN_METHOD, startBrowserLogin } from './src/login.js'
 import { readTokenBenefit } from './src/wire.js'
 import { createCreditReader } from './src/credits.js'
 import { readPrefs, writePrefs } from './src/prefs.js'
 import { looksMultimodal } from './src/vision.js'
 import {
+  createPoolAccountSpec,
+  normalizePoolMetas,
+  pickDriveAccount,
+  PRIMARY_ACCOUNT_ID,
+  resolvePoolAccounts,
+  selectChatCandidates,
+} from './src/pool.js'
+import {
   cancelShareLinks,
+  classifyPreviewFile,
+  cleanupChatAttachments,
   copyDriveItems,
   createDriveFolder,
   createShareLink,
@@ -38,13 +52,15 @@ import {
   listRecycleBin,
   listShareLinks,
   moveDriveItems,
+  readDrivePreview,
   renameDriveItem,
   restoreRecycleBinItems,
   searchDrive,
   trashDriveItems,
   uploadDriveBuffer,
+  uploadDriveFile,
 } from './src/drive.js'
-import { createDriveTools } from './src/drive-tools.js'
+import { createDriveTools, normalizeAllowedPaths } from './src/drive-tools.js'
 
 /** 额度读取缓存（60s TTL + 单飞），进程内共享。 */
 const creditReader = createCreditReader({ ttlMs: 60_000 })
@@ -84,6 +100,12 @@ export const Config = z.object({
   enableDriveTools: z.boolean().default(true),
   /** 移动云盘只读保护模式（禁止上传/新建/改名/移动/复制/移入回收站）。 */
   driveReadOnly: z.boolean().default(false),
+  /** Agent 允许访问的云盘目录白名单；空数组表示不限制。 */
+  driveAllowedPaths: z.array(z.string()).default([]),
+  /** 灵犀对话默认是否开启联网搜索。 */
+  webSearchEnabled: z.boolean().default(true),
+  /** 多账号池是否在主账号异常/额度耗尽时自动故障转移。 */
+  autoFailover: z.boolean().default(true),
 })
 
 /**
@@ -108,18 +130,32 @@ const STATUS_ROUTE = '/api/mcloud-lingxi/status'
 const DOCK_ROUTE = '/api/mcloud-lingxi/dock'
 /** 模型选择器白名单读写。 */
 const ENABLED_MODELS_ROUTE = '/api/mcloud-lingxi/enabled-models'
-/** 移动云盘工具开关与只读保护读写。 */
+/** 多账号池管理路由。 */
+const ACCOUNTS_ROUTE = '/api/mcloud-lingxi/accounts'
+/** 对话选项（联网搜索、多账号故障转移）读写路由。 */
+const CHAT_PREFS_ROUTE = '/api/mcloud-lingxi/chat'
+/** 移动云盘工具开关、只读保护与目录白名单读写。 */
 const DRIVE_ROUTE = '/api/mcloud-lingxi/drive'
 /** 移动云盘面板浏览与操作路由。 */
 const DRIVE_QUOTA_ROUTE = '/api/mcloud-lingxi/drive/quota'
 const DRIVE_LIST_ROUTE = '/api/mcloud-lingxi/drive/list'
 const DRIVE_SEARCH_ROUTE = '/api/mcloud-lingxi/drive/search'
 const DRIVE_LINK_ROUTE = '/api/mcloud-lingxi/drive/link'
+const DRIVE_PREVIEW_ROUTE = '/api/mcloud-lingxi/drive/preview'
+const DRIVE_CLEANUP_ROUTE = '/api/mcloud-lingxi/drive/chat-attachments'
 const DRIVE_TRASH_ROUTE = '/api/mcloud-lingxi/drive/trash'
 const DRIVE_SHARES_ROUTE = '/api/mcloud-lingxi/drive/shares'
 const DRIVE_ACTION_ROUTE = '/api/mcloud-lingxi/drive/action'
 const DRIVE_UPLOAD_ROUTE = '/api/mcloud-lingxi/drive/upload'
+const DRIVE_UPLOAD_INIT_ROUTE = '/api/mcloud-lingxi/drive/upload/init'
+const DRIVE_UPLOAD_CHUNK_ROUTE = '/api/mcloud-lingxi/drive/upload/chunk'
+const DRIVE_UPLOAD_FINISH_ROUTE = '/api/mcloud-lingxi/drive/upload/finish'
+const DRIVE_UPLOAD_ABORT_ROUTE = '/api/mcloud-lingxi/drive/upload/abort'
 const MAX_BROWSER_UPLOAD_BYTES = 32 * 1024 * 1024
+const MAX_PANEL_CHUNKED_UPLOAD_BYTES = 512 * 1024 * 1024
+const MAX_PANEL_CHUNK_BYTES = 8 * 1024 * 1024
+const MAX_ACTIVE_UPLOAD_SESSIONS = 8
+const UPLOAD_SESSION_TTL_MS = 30 * 60 * 1000
 
 /** Everything the page needs to render the sign-in state. */
 const SIGN_IN_IDLE = Object.freeze({ phase: 'idle', account: '', reason: '' })
@@ -198,7 +234,83 @@ function driveStateOf(config) {
   const prefs = readPrefs()
   const enabled = typeof prefs.enableDriveTools === 'boolean' ? prefs.enableDriveTools : config?.enableDriveTools !== false
   const readOnly = typeof prefs.driveReadOnly === 'boolean' ? prefs.driveReadOnly : config?.driveReadOnly === true
-  return { enabled, readOnly }
+  const rawAllowed = Array.isArray(prefs.driveAllowedPaths)
+    ? prefs.driveAllowedPaths
+    : Array.isArray(config?.driveAllowedPaths) ? config.driveAllowedPaths : []
+  let allowedPaths = []
+  try { allowedPaths = normalizeAllowedPaths(rawAllowed) } catch { allowedPaths = [] }
+  const defaultAccountId = typeof prefs.defaultDriveAccountId === 'string' ? prefs.defaultDriveAccountId.trim() : ''
+  return { enabled, readOnly, allowedPaths, defaultAccountId }
+}
+
+/** 灵犀对话联网搜索开关：偏好优先，缺省回落 Config。 */
+function effectiveWebSearch(config) {
+  const prefs = readPrefs()
+  if (typeof prefs.webSearchEnabled === 'boolean') return prefs.webSearchEnabled
+  return config?.webSearchEnabled !== false
+}
+
+/** 多账号自动故障转移开关：偏好优先，缺省回落 Config。 */
+function effectiveAutoFailover(config) {
+  const prefs = readPrefs()
+  if (typeof prefs.autoFailover === 'boolean') return prefs.autoFailover
+  return config?.autoFailover !== false
+}
+
+/** 解析当前所有配置的多账号池状态（不缓存明文令牌）。 */
+async function readPoolOf(ctx, config) {
+  return resolvePoolAccounts({
+    credentials: ctx.get('credentials'),
+    primaryRef: credentialReferenceOf(config),
+    rawAccounts: readPrefs().accounts,
+  })
+}
+
+/** 为云盘面板、工具或 /mcloud-ls 读取目标账号凭据。 */
+async function readDriveAccountOf(ctx, config, accountId = '') {
+  const pool = await readPoolOf(ctx, config)
+  const drive = driveStateOf(config)
+  return pickDriveAccount(pool, { accountId, defaultDriveAccountId: drive.defaultAccountId })
+}
+
+/** 将令牌写入指定账号槽位（主账号或池内新增/已有账号），并清理缓存。 */
+async function writePoolAccountCredential(ctx, config, { targetAccountId = PRIMARY_ACCOUNT_ID, label = '', credential, mode = 'primary' }) {
+  const credentials = ctx.get('credentials')
+  if (credentials === undefined) throw new Error('这个环境没有凭据服务，令牌存不下来')
+  const primaryRef = credentialReferenceOf(config)
+  const metas = normalizePoolMetas(readPrefs().accounts, primaryRef)
+
+  let targetRef = primaryRef
+  let finalAccountId = PRIMARY_ACCOUNT_ID
+  if (mode === 'add') {
+    const spec = createPoolAccountSpec({ existingIds: metas.map((item) => item.id), label })
+    targetRef = spec.credentialRef
+    finalAccountId = spec.id
+    const nextMetas = [
+      ...metas.map(({ id, label: l, credentialRef: r, enabled, priority }) => ({ id, label: l, credentialRef: r, enabled, priority })),
+      { ...spec, priority: metas.length },
+    ]
+    if (!saveWritablePrefs({ accounts: nextMetas })) throw new Error('无法保存多账号元数据')
+  } else if (targetAccountId && targetAccountId !== PRIMARY_ACCOUNT_ID) {
+    const match = metas.find((item) => item.id === targetAccountId)
+    if (!match) throw new Error(`找不到目标账号：${targetAccountId}`)
+    targetRef = match.credentialRef
+    finalAccountId = match.id
+  }
+
+  let previousAuth = ''
+  try {
+    const prevRaw = (await credentials.resolve(targetRef))?.value
+    const prevNorm = prevRaw ? normalizeCredential(prevRaw) : null
+    if (prevNorm?.ok) previousAuth = prevNorm.credential.authorization
+  } catch { /* 读取旧凭据失败不影响写入 */ }
+  await credentials.set(targetRef, credential.base64)
+  const nextAuth = credential.authorization || `Basic ${credential.base64}`
+  for (const auth of new Set([previousAuth, nextAuth].filter(Boolean))) {
+    try { creditReader.invalidate(auth) } catch { /* ignore */ }
+    try { forgetAccount(auth) } catch { /* ignore */ }
+  }
+  return { accountId: finalAccountId, credentialRef: targetRef }
 }
 
 /** 有效的可选模型白名单：偏好优先，缺省回落 Config；空数组=全部。 */
@@ -279,43 +391,109 @@ async function readJsonBody(request) {
 }
 
 /**
- * 组装状态接口的返回体。
+ * 组装状态接口的返回体（聚合多账号池状态、总剩余额度、令牌到期预警与对话/云盘开关）。
  *
  * 未登录/凭据问题一律降级成 signedIn:false（HTTP 仍 200），让底部额度条显示
- * 「未登录」而不是整条消失；额度拉取失败只写 creditsError，不影响登录态与模型。
+ * 「未登录」而不是整条消失；单账号额度拉取失败只写 creditsError，不影响其他账号与模型。
  */
 async function buildStatus(ctx, config, { force = false } = {}) {
   const dock = dockStateOf(config)
   const drive = driveStateOf(config)
+  const chat = {
+    webSearchEnabled: effectiveWebSearch(config),
+    autoFailover: effectiveAutoFailover(config),
+  }
   const writable = true
   try {
-    const credential = await readCredentialOf(ctx, config)
-    const account = maskPhone(credential.account) || accountLabel(credential)
-    const userId = await ensureUserId({ authorization: credential.authorization })
-    const models = await accountModels({ authorization: credential.authorization }).catch(() => [])
-    let credits
-    let creditsError
-    try {
-      credits = await creditReader.read({ authorization: credential.authorization, userId, force })
-    } catch (error) {
-      creditsError = String(error?.message ?? error)
+    const pool = await readPoolOf(ctx, config)
+    const configuredAccounts = pool.filter((item) => item.configured)
+    if (!configuredAccounts.length) {
+      const primaryRef = credentialReferenceOf(config)
+      return {
+        signedIn: false,
+        reason: `还没有登录移动云盘：在设置页「移动云盘」里粘贴 Basic 令牌，或运行 /mcloud-login 用浏览器登录（令牌存放在 ${primaryRef}）`,
+        accounts: [],
+        models: [],
+        dock,
+        chat,
+        drive,
+        writable,
+      }
     }
-    const entry = {
-      id: account || 'account',
-      label: account || '云盘账号',
-      ...(credits === undefined ? {} : { credits }),
-      ...(creditsError === undefined ? {} : { creditsError }),
+    const defaultDriveId = drive.defaultAccountId && configuredAccounts.some((a) => a.id === drive.defaultAccountId)
+      ? drive.defaultAccountId
+      : (configuredAccounts.find((a) => a.usable)?.id || configuredAccounts[0].id)
+
+    const accountEntries = await Promise.all(configuredAccounts.map(async (item) => {
+      let credits
+      let creditsError
+      if (item.usable && item.authorization) {
+        try {
+          const userId = await ensureUserId({ authorization: item.authorization })
+          credits = await creditReader.read({ authorization: item.authorization, userId, force })
+        } catch (error) {
+          creditsError = String(error?.message ?? error)
+        }
+      } else if (item.error) {
+        creditsError = item.error
+      }
+      return {
+        id: item.id,
+        label: item.label || item.masked || item.displayName,
+        customLabel: item.label || '',
+        masked: item.masked || '',
+        isPrimary: item.isPrimary,
+        isDriveDefault: item.id === defaultDriveId,
+        enabled: item.enabled,
+        priority: item.priority,
+        usable: item.usable,
+        expiresAt: item.expiresAt ?? null,
+        expiry: item.expiry ?? tokenExpiryInfo(null),
+        ...(credits === undefined ? {} : { credits }),
+        ...(creditsError === undefined ? {} : { creditsError }),
+      }
+    }))
+
+    const usableAccounts = configuredAccounts.filter((item) => item.usable && item.authorization)
+    let models = []
+    for (const candidate of usableAccounts) {
+      try {
+        models = await accountModels({ authorization: candidate.authorization })
+        if (models.length) break
+      } catch { /* try next */ }
     }
+
+    const enabledWithCredits = accountEntries.filter((entry) => entry.enabled && entry.credits)
+    const totalCredits = enabledWithCredits.length
+      ? enabledWithCredits.reduce(
+        (acc, entry) => ({
+          granted: acc.granted + (Number(entry.credits.granted) || 0),
+          used: acc.used + (Number(entry.credits.used) || 0),
+          balance: acc.balance + (Number(entry.credits.balance) || 0),
+        }),
+        { granted: 0, used: 0, balance: 0 },
+      )
+      : undefined
+    const primaryEntry = accountEntries.find((entry) => entry.isPrimary) || accountEntries[0]
+    const firstError = accountEntries.find((entry) => entry.enabled && entry.creditsError)?.creditsError
+    const expiringCount = accountEntries.filter((entry) => entry.enabled && entry.expiry?.status === 'expiring').length
+    const expiredCount = accountEntries.filter((entry) => entry.enabled && entry.expiry?.status === 'expired').length
+
     return {
-      signedIn: true,
-      account,
-      expiresAt: credential.expiresAt ?? null,
-      ...(credits === undefined ? {} : { credits }),
-      ...(creditsError === undefined ? {} : { creditsError }),
-      accounts: [entry],
+      signedIn: usableAccounts.length > 0,
+      ...(usableAccounts.length === 0 ? { reason: primaryEntry?.creditsError || '所有已配置账号均已停用或令牌过期' } : {}),
+      account: primaryEntry?.masked || primaryEntry?.label || '',
+      expiresAt: primaryEntry?.expiresAt ?? null,
+      expiry: primaryEntry?.expiry ?? tokenExpiryInfo(null),
+      expiringCount,
+      expiredCount,
+      ...(totalCredits === undefined ? {} : { credits: totalCredits }),
+      ...(totalCredits === undefined && firstError ? { creditsError: firstError } : {}),
+      accounts: accountEntries,
       models: modelEntriesOf(models, config),
       dock,
-      drive,
+      chat,
+      drive: { ...drive, defaultAccountId: defaultDriveId },
       writable,
     }
   } catch (error) {
@@ -325,28 +503,65 @@ async function buildStatus(ctx, config, { force = false } = {}) {
       accounts: [],
       models: [],
       dock,
+      chat,
       drive,
       writable,
     }
   }
 }
 
-/** Read the account's state for status text. */
+/** Read the account pool's state for `/mcloud` status text. */
 async function describeAccount(ctx, config) {
-  const credential = await readCredentialOf(ctx, config)
-  const userId = await ensureUserId({ authorization: credential.authorization })
-  const [models, benefit] = await Promise.all([
-    accountModels({ authorization: credential.authorization }).catch(() => []),
-    readTokenBenefit({ authorization: credential.authorization, userId }).catch(() => null),
-  ])
+  const pool = await readPoolOf(ctx, config)
+  const configured = pool.filter((item) => item.configured)
+  if (!configured.length) {
+    await readCredentialOf(ctx, config)
+  }
+  const usable = configured.filter((item) => item.usable && item.authorization)
+  if (!usable.length) {
+    const first = configured[0]
+    throw Object.assign(new Error(first?.error || '所有已配置账号均已停用或令牌已过期'), { code: first?.errorCode || 'AUTH', status: 401 })
+  }
+  const primary = usable[0]
+  const models = await accountModels({ authorization: primary.authorization }).catch(() => [])
   const chatModels = models.filter((model) => model.kind === 'chat')
+  const summaries = await Promise.all(configured.map(async (item) => {
+    let benefit = null
+    if (item.usable && item.authorization) {
+      try {
+        const userId = await ensureUserId({ authorization: item.authorization })
+        benefit = await readTokenBenefit({ authorization: item.authorization, userId })
+      } catch { benefit = null }
+    }
+    return {
+      id: item.id,
+      label: item.label || item.masked || item.displayName,
+      masked: item.masked,
+      enabled: item.enabled,
+      usable: item.usable,
+      expiresAt: item.expiresAt,
+      expiry: item.expiry,
+      balanceNum: benefit ? benefit.balance : null,
+      balance: benefit ? formatTokens(benefit.balance) : '',
+      granted: benefit ? formatTokens(benefit.granted) : '',
+    }
+  }))
+  const totalBalanceNum = summaries
+    .filter((entry) => entry.enabled && entry.balanceNum !== null)
+    .reduce((sum, entry) => sum + entry.balanceNum, 0)
+  const hasAnyBalance = summaries.some((entry) => entry.enabled && entry.balanceNum !== null)
   return {
-    account: maskPhone(credential.account) || accountLabel(credential),
-    expiresAt: credential.expiresAt,
+    account: primary.masked || primary.displayName,
+    expiresAt: primary.expiresAt,
+    expiry: primary.expiry,
     models: chatModels.length,
     modelNames: chatModels.map((model) => model.name || model.code),
-    balance: benefit ? formatTokens(benefit.balance) : '',
-    granted: benefit ? formatTokens(benefit.granted) : '',
+    balance: summaries[0]?.balance || '',
+    granted: summaries[0]?.granted || '',
+    totalBalance: hasAnyBalance ? formatTokens(totalBalanceNum) : '',
+    accounts: summaries,
+    webSearchEnabled: effectiveWebSearch(config),
+    autoFailover: effectiveAutoFailover(config),
   }
 }
 
@@ -363,6 +578,26 @@ export function apply(ctx, config) {
   const adapter = new MCloudAdapter({
     displayName,
     readCredential: async () => ({ authorization: (await readCredentialOf(ctx, config)).authorization }),
+    readCandidates: async ({ preferredAccountId = '' } = {}) => {
+      const pool = await readPoolOf(ctx, config)
+      return selectChatCandidates(pool, {
+        preferredAccountId,
+        isBusy: isAccountBusy,
+        balanceOf: (auth) => creditReader.peekBalance(auth),
+      })
+    },
+    autoFailover: () => effectiveAutoFailover(config),
+    webSearchEnabled: () => effectiveWebSearch(config),
+    onAccountFailure: (candidate, error) => {
+      const auth = candidate?.authorization
+      if (!auth) return
+      if (error?.code === 'AUTH' || error?.code === 'QUOTA_EXHAUSTED' || error?.code === 'RATE_LIMIT') {
+        try { creditReader.invalidate(auth) } catch { /* ignore */ }
+      }
+      if (error?.code === 'AUTH') {
+        try { forgetAccount(auth) } catch { /* ignore */ }
+      }
+    },
     enabledModels: () => effectiveEnabledModels(config),
     visionOf: (code, name) => effectiveVision(code, name, config),
     attachments: attachments
@@ -380,7 +615,7 @@ export function apply(ctx, config) {
 
   // 移动云盘 Agent 工具：可随时在设置页开启/关闭，注册器动态挂载与卸载。
   const driveToolDefinitions = createDriveTools({
-    readAuthorization: async () => (await readCredentialOf(ctx, config)).authorization,
+    readAuthorization: async () => (await readDriveAccountOf(ctx, config)).authorization,
     getPolicy: () => driveStateOf(config),
   })
   let activeToolsService = null
@@ -469,6 +704,11 @@ export function apply(ctx, config) {
             return reply(503, { phase: 'idle', account: '', reason: available.reason })
           }
 
+          const startBody = await readJsonBody(request)
+          const signMode = startBody?.mode === 'add' ? 'add' : 'primary'
+          const signTargetId = typeof startBody?.targetAccountId === 'string' ? startBody.targetAccountId.trim() : PRIMARY_ACCOUNT_ID
+          const signLabel = typeof startBody?.label === 'string' ? startBody.label.trim().slice(0, 64) : ''
+
           signInRunning = true
           signInState = { phase: 'waiting', account: '', reason: '' }
           const controller = new AbortController()
@@ -490,7 +730,16 @@ export function apply(ctx, config) {
             }
             // Stored before `done` is published: a page that reacts by re-reading
             // the credential must not see the pre-sign-in state.
-            await writeCredential(ctx, config, { base64: result.base64 })
+            if (signMode === 'add' || (signTargetId && signTargetId !== PRIMARY_ACCOUNT_ID)) {
+              await writePoolAccountCredential(ctx, config, {
+                mode: signMode,
+                targetAccountId: signTargetId,
+                label: signLabel,
+                credential: { base64: result.base64 },
+              })
+            } else {
+              await writeCredential(ctx, config, { base64: result.base64 })
+            }
             signInState = {
               phase: 'done',
               account: maskPhone(result.account) || '',
@@ -592,6 +841,185 @@ export function apply(ctx, config) {
     }))
 
     connected.effect(() => registry.register({
+      path: ACCOUNTS_ROUTE,
+      methods: ['GET', 'POST'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        try {
+          const primaryRef = credentialReferenceOf(config)
+          if (request.method === 'GET') {
+            const pool = await readPoolOf(ctx, config)
+            const drive = driveStateOf(config)
+            return jsonResponse(200, {
+              accounts: pool.filter((a) => a.configured).map((a) => ({
+                id: a.id,
+                label: a.label || a.masked || a.displayName,
+                customLabel: a.label || '',
+                masked: a.masked,
+                isPrimary: a.isPrimary,
+                isDriveDefault: a.id === (drive.defaultAccountId || PRIMARY_ACCOUNT_ID),
+                enabled: a.enabled,
+                priority: a.priority,
+                usable: a.usable,
+                expiresAt: a.expiresAt,
+                expiry: a.expiry,
+                ...(a.error ? { error: a.error } : {}),
+              })),
+              autoFailover: effectiveAutoFailover(config),
+              defaultDriveAccountId: drive.defaultAccountId || PRIMARY_ACCOUNT_ID,
+              writable: true,
+            })
+          }
+          if (request.method !== 'POST') return jsonResponse(405, { error: 'method not allowed' })
+          const body = await readJsonBody(request)
+          const op = String(body?.op ?? '').trim()
+          const credentials = ctx.get('credentials')
+          if (!credentials) return jsonResponse(503, { error: '当前环境没有凭据服务' })
+          const metas = normalizePoolMetas(readPrefs().accounts, primaryRef)
+
+          if (op === 'add') {
+            const normalized = normalizeCredential(body.token)
+            if (!normalized.ok) return jsonResponse(400, { error: normalized.message })
+            if (isExpired(normalized.credential)) {
+              return jsonResponse(400, { error: `令牌已在 ${normalized.credential.expiresAt} 过期，请粘贴新令牌` })
+            }
+            const added = await writePoolAccountCredential(ctx, config, {
+              mode: 'add',
+              label: body.label,
+              credential: normalized.credential,
+            })
+            try { ctx.emit('llm/models-updated', PROVIDER_ID) } catch { /* ignore */ }
+            return jsonResponse(200, { ok: true, accountId: added.accountId, status: await buildStatus(ctx, config) })
+          }
+
+          if (op === 'update') {
+            const id = String(body.id ?? '').trim()
+            const target = metas.find((item) => item.id === id)
+            if (!target) return jsonResponse(404, { error: `找不到账号：${id}` })
+            if (typeof body.token === 'string' && body.token.trim()) {
+              const normalized = normalizeCredential(body.token)
+              if (!normalized.ok) return jsonResponse(400, { error: normalized.message })
+              if (isExpired(normalized.credential)) {
+                return jsonResponse(400, { error: `令牌已在 ${normalized.credential.expiresAt} 过期，请粘贴新令牌` })
+              }
+              await writePoolAccountCredential(ctx, config, {
+                mode: target.isPrimary ? 'primary' : 'update',
+                targetAccountId: target.id,
+                credential: normalized.credential,
+              })
+            }
+            const nextMetas = metas.map((item) => {
+              if (item.id !== id) return item
+              return {
+                ...item,
+                ...(typeof body.label === 'string' ? { label: body.label.trim().slice(0, 64) } : {}),
+                ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+              }
+            })
+            const stored = nextMetas.map(({ id: mid, label, credentialRef: ref, enabled, priority }) => ({
+              id: mid, label, credentialRef: ref, enabled, priority,
+            }))
+            if (!saveWritablePrefs({ accounts: stored })) return jsonResponse(403, { error: 'accounts-not-writable' })
+            try { ctx.emit('llm/models-updated', PROVIDER_ID) } catch { /* ignore */ }
+            return jsonResponse(200, { ok: true, status: await buildStatus(ctx, config) })
+          }
+
+          if (op === 'remove') {
+            const id = String(body.id ?? '').trim()
+            if (!id || id === PRIMARY_ACCOUNT_ID) {
+              return jsonResponse(400, { error: '主账号请使用「退出登录」清除，不能从列表直接删除' })
+            }
+            const target = metas.find((item) => item.id === id)
+            if (!target) return jsonResponse(404, { error: `找不到账号：${id}` })
+            try {
+              const prevRaw = (await credentials.resolve(target.credentialRef))?.value
+              const prevNorm = prevRaw ? normalizeCredential(prevRaw) : null
+              if (prevNorm?.ok) {
+                creditReader.invalidate(prevNorm.credential.authorization)
+                forgetAccount(prevNorm.credential.authorization)
+              }
+            } catch { /* ignore */ }
+            if (typeof credentials.unset === 'function') {
+              await credentials.unset(target.credentialRef)
+            } else {
+              await credentials.set(target.credentialRef, '')
+            }
+            const remaining = metas
+              .filter((item) => item.id !== id)
+              .map(({ id: mid, label, credentialRef: ref, enabled }, idx) => ({
+                id: mid, label, credentialRef: ref, enabled, priority: idx,
+              }))
+            const patch = { accounts: remaining }
+            if (driveStateOf(config).defaultAccountId === id) patch.defaultDriveAccountId = PRIMARY_ACCOUNT_ID
+            if (!saveWritablePrefs(patch)) return jsonResponse(403, { error: 'accounts-not-writable' })
+            try { ctx.emit('llm/models-updated', PROVIDER_ID) } catch { /* ignore */ }
+            return jsonResponse(200, { ok: true, status: await buildStatus(ctx, config) })
+          }
+
+          if (op === 'reorder') {
+            const ids = Array.isArray(body.ids) ? body.ids.map((v) => String(v ?? '').trim()).filter(Boolean) : []
+            const rank = new Map(ids.map((v, i) => [v, i]))
+            const ordered = [...metas]
+              .sort((a, b) => (rank.has(a.id) ? rank.get(a.id) : 9999) - (rank.has(b.id) ? rank.get(b.id) : 9999))
+              .map(({ id: mid, label, credentialRef: ref, enabled }, idx) => ({
+                id: mid, label, credentialRef: ref, enabled, priority: idx,
+              }))
+            if (!saveWritablePrefs({ accounts: ordered })) return jsonResponse(403, { error: 'accounts-not-writable' })
+            return jsonResponse(200, { ok: true, status: await buildStatus(ctx, config) })
+          }
+
+          if (op === 'set_drive_default') {
+            const id = String(body.id ?? '').trim() || PRIMARY_ACCOUNT_ID
+            if (!metas.some((item) => item.id === id)) return jsonResponse(404, { error: `找不到账号：${id}` })
+            if (!saveWritablePrefs({ defaultDriveAccountId: id })) return jsonResponse(403, { error: 'accounts-not-writable' })
+            return jsonResponse(200, { ok: true, defaultDriveAccountId: id, status: await buildStatus(ctx, config) })
+          }
+
+          if (op === 'set_failover') {
+            if (typeof body.enabled !== 'boolean') return jsonResponse(400, { error: 'expected {op: "set_failover", enabled: boolean}' })
+            if (!saveWritablePrefs({ autoFailover: body.enabled })) return jsonResponse(403, { error: 'accounts-not-writable' })
+            return jsonResponse(200, { ok: true, autoFailover: body.enabled })
+          }
+
+          return jsonResponse(400, { error: `不支持的账号操作：${op}` })
+        } catch (error) {
+          return jsonResponse(400, { error: String(error?.message ?? error) })
+        }
+      },
+    }))
+
+    connected.effect(() => registry.register({
+      path: CHAT_PREFS_ROUTE,
+      methods: ['GET', 'POST'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        if (request.method === 'GET') {
+          return jsonResponse(200, {
+            chat: {
+              webSearchEnabled: effectiveWebSearch(config),
+              autoFailover: effectiveAutoFailover(config),
+            },
+            writable: true,
+          })
+        }
+        if (request.method !== 'POST') return jsonResponse(405, { error: 'method not allowed' })
+        const body = await readJsonBody(request)
+        const patch = {}
+        if (typeof body.webSearchEnabled === 'boolean') patch.webSearchEnabled = body.webSearchEnabled
+        if (typeof body.autoFailover === 'boolean') patch.autoFailover = body.autoFailover
+        if (!Object.keys(patch).length) return jsonResponse(400, { error: 'expected {webSearchEnabled?, autoFailover?}' })
+        if (!saveWritablePrefs(patch)) return jsonResponse(403, { error: 'chat-prefs-not-writable' })
+        return jsonResponse(200, {
+          chat: {
+            webSearchEnabled: effectiveWebSearch(config),
+            autoFailover: effectiveAutoFailover(config),
+          },
+          writable: true,
+        })
+      },
+    }))
+
+    connected.effect(() => registry.register({
       path: DRIVE_ROUTE,
       methods: ['GET', 'POST'],
       requestBody: 'buffered',
@@ -604,7 +1032,15 @@ export function apply(ctx, config) {
         const patch = {}
         if (typeof body.enabled === 'boolean') patch.enableDriveTools = body.enabled
         if (typeof body.readOnly === 'boolean') patch.driveReadOnly = body.readOnly
-        if (!Object.keys(patch).length) return jsonResponse(400, { error: 'expected {enabled?, readOnly?}' })
+        if (Array.isArray(body.allowedPaths)) {
+          try {
+            patch.driveAllowedPaths = normalizeAllowedPaths(body.allowedPaths)
+          } catch (error) {
+            return jsonResponse(400, { error: String(error?.message ?? error) })
+          }
+        }
+        if (typeof body.defaultAccountId === 'string') patch.defaultDriveAccountId = body.defaultAccountId.trim()
+        if (!Object.keys(patch).length) return jsonResponse(400, { error: 'expected {enabled?, readOnly?, allowedPaths?, defaultAccountId?}' })
         if (!saveWritablePrefs(patch)) return jsonResponse(403, { error: 'drive-not-writable' })
         syncDriveTools()
         return jsonResponse(200, { drive: driveStateOf(config), writable: true })
@@ -631,11 +1067,23 @@ export function apply(ctx, config) {
       path: DRIVE_QUOTA_ROUTE,
       methods: ['GET'],
       requestBody: 'buffered',
-      fetch: async () => {
+      fetch: async (request) => {
         try {
-          const credential = await readCredentialOf(ctx, config)
-          const quota = await getDiskQuota({ authorization: credential.authorization })
-          return jsonResponse(200, { quota, drive: driveStateOf(config) })
+          const params = new URL(request.url, 'http://localhost').searchParams
+          const requestedAccountId = params.get('accountId') || ''
+          const pool = await readPoolOf(ctx, config)
+          const drive = driveStateOf(config)
+          const chosen = pickDriveAccount(pool, { accountId: requestedAccountId, defaultDriveAccountId: drive.defaultAccountId })
+          const quota = await getDiskQuota({ authorization: chosen.authorization })
+          const accounts = pool.filter((a) => a.configured).map((a) => ({
+            id: a.id,
+            label: a.label || a.masked || a.displayName,
+            masked: a.masked,
+            usable: a.usable,
+            isPrimary: a.isPrimary,
+            isDriveDefault: a.id === (drive.defaultAccountId || PRIMARY_ACCOUNT_ID),
+          }))
+          return jsonResponse(200, { quota, drive, accountId: chosen.id, accounts })
         } catch (error) {
           return driveErrorResponse(error)
         }
@@ -648,10 +1096,10 @@ export function apply(ctx, config) {
       requestBody: 'buffered',
       fetch: async (request) => {
         try {
-          const credential = await readCredentialOf(ctx, config)
           const params = new URL(request.url, 'http://localhost').searchParams
+          const account = await readDriveAccountOf(ctx, config, params.get('accountId') || '')
           const data = await listDrive({
-            authorization: credential.authorization,
+            authorization: account.authorization,
             path: params.get('path') || undefined,
             fileId: params.get('fileId') || undefined,
             pageCursor: params.get('cursor') || '',
@@ -673,10 +1121,10 @@ export function apply(ctx, config) {
       requestBody: 'buffered',
       fetch: async (request) => {
         try {
-          const credential = await readCredentialOf(ctx, config)
           const params = new URL(request.url, 'http://localhost').searchParams
+          const account = await readDriveAccountOf(ctx, config, params.get('accountId') || '')
           const data = await searchDrive({
-            authorization: credential.authorization,
+            authorization: account.authorization,
             query: params.get('q') || '',
             path: params.get('path') || '/',
             fileId: params.get('fileId') || undefined,
@@ -697,14 +1145,109 @@ export function apply(ctx, config) {
       requestBody: 'buffered',
       fetch: async (request) => {
         try {
-          const credential = await readCredentialOf(ctx, config)
           const params = new URL(request.url, 'http://localhost').searchParams
+          const account = await readDriveAccountOf(ctx, config, params.get('accountId') || '')
           const data = await getDownloadUrl({
-            authorization: credential.authorization,
+            authorization: account.authorization,
             fileId: params.get('fileId') || undefined,
             path: params.get('path') || undefined,
           })
           return jsonResponse(200, data)
+        } catch (error) {
+          return driveErrorResponse(error)
+        }
+      },
+    }))
+
+    connected.effect(() => registry.register({
+      path: DRIVE_PREVIEW_ROUTE,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        try {
+          const params = new URL(request.url, 'http://localhost').searchParams
+          const accountId = params.get('accountId') || ''
+          const fileId = params.get('fileId') || ''
+          const path = params.get('path') || ''
+          const name = params.get('name') || ''
+          const mode = params.get('mode') || 'json'
+          const account = await readDriveAccountOf(ctx, config, accountId)
+          const kindInfo = classifyPreviewFile(name || path)
+          if (mode === 'raw') {
+            if (kindInfo.kind !== 'image') return jsonResponse(415, { error: '该文件不支持以图片方式在线预览' })
+            const data = await readDrivePreview({
+              authorization: account.authorization,
+              fileId: fileId || undefined,
+              path: path || undefined,
+              name,
+              signal: request.signal,
+            })
+            return new Response(data.buffer, {
+              status: 200,
+              headers: {
+                'content-type': data.mediaType || 'application/octet-stream',
+                'cache-control': 'no-store',
+                'x-content-type-options': 'nosniff',
+                'content-security-policy': "default-src 'none'",
+              },
+            })
+          }
+          if (kindInfo.kind === 'image') {
+            const q = new URLSearchParams({ mode: 'raw', name })
+            if (fileId) q.set('fileId', fileId)
+            if (path) q.set('path', path)
+            if (accountId) q.set('accountId', accountId)
+            return jsonResponse(200, {
+              kind: 'image',
+              fileId,
+              name,
+              mediaType: kindInfo.mediaType,
+              rawUrl: `${DRIVE_PREVIEW_ROUTE}?${q}`,
+            })
+          }
+          const data = await readDrivePreview({
+            authorization: account.authorization,
+            fileId: fileId || undefined,
+            path: path || undefined,
+            name,
+            signal: request.signal,
+          })
+          return jsonResponse(200, data)
+        } catch (error) {
+          return driveErrorResponse(error)
+        }
+      },
+    }))
+
+    connected.effect(() => registry.register({
+      path: DRIVE_CLEANUP_ROUTE,
+      methods: ['GET', 'POST'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        try {
+          if (request.method === 'GET') {
+            const params = new URL(request.url, 'http://localhost').searchParams
+            const account = await readDriveAccountOf(ctx, config, params.get('accountId') || '')
+            const olderThanDays = Number(params.get('olderThanDays')) || 0
+            const summary = await cleanupChatAttachments({
+              authorization: account.authorization,
+              olderThanDays,
+              dryRun: true,
+              signal: request.signal,
+            })
+            return jsonResponse(200, summary)
+          }
+          if (request.method !== 'POST') return jsonResponse(405, { error: 'method not allowed' })
+          assertPanelWritable()
+          const body = await readJsonBody(request)
+          const account = await readDriveAccountOf(ctx, config, body?.accountId || '')
+          const summary = await cleanupChatAttachments({
+            authorization: account.authorization,
+            olderThanDays: Number(body?.olderThanDays) || 0,
+            dryRun: false,
+            signal: request.signal,
+          })
+          return jsonResponse(200, summary)
         } catch (error) {
           return driveErrorResponse(error)
         }
@@ -717,10 +1260,10 @@ export function apply(ctx, config) {
       requestBody: 'buffered',
       fetch: async (request) => {
         try {
-          const credential = await readCredentialOf(ctx, config)
           const params = new URL(request.url, 'http://localhost').searchParams
+          const account = await readDriveAccountOf(ctx, config, params.get('accountId') || '')
           const data = await listRecycleBin({
-            authorization: credential.authorization,
+            authorization: account.authorization,
             pageCursor: params.get('cursor') || '',
             pageSize: Number(params.get('pageSize')) || 100,
             signal: request.signal,
@@ -738,10 +1281,10 @@ export function apply(ctx, config) {
       requestBody: 'buffered',
       fetch: async (request) => {
         try {
-          const credential = await readCredentialOf(ctx, config)
           const params = new URL(request.url, 'http://localhost').searchParams
+          const account = await readDriveAccountOf(ctx, config, params.get('accountId') || '')
           const data = await listShareLinks({
-            authorization: credential.authorization,
+            authorization: account.authorization,
             kind: params.get('kind') === 'received' ? 'received' : 'sent',
             start: Number(params.get('start')) || 1,
             end: Number(params.get('end')) || 100,
@@ -761,10 +1304,10 @@ export function apply(ctx, config) {
       fetch: async (request) => {
         try {
           assertPanelWritable()
-          const credential = await readCredentialOf(ctx, config)
           const body = await readJsonBody(request)
+          const account = await readDriveAccountOf(ctx, config, body?.accountId || '')
           const op = String(body?.op ?? '').trim()
-          const authorization = credential.authorization
+          const authorization = account.authorization
           if (op === 'mkdir') {
             return jsonResponse(200, await createDriveFolder({
               authorization,
@@ -844,26 +1387,27 @@ export function apply(ctx, config) {
       fetch: async (request) => {
         try {
           assertPanelWritable()
-          const credential = await readCredentialOf(ctx, config)
           const contentType = String(request.headers?.get?.('content-type') || '').toLowerCase()
           const declaredLen = Number(request.headers?.get?.('content-length') || 0)
           const rawCeiling = contentType.includes('application/json')
             ? Math.ceil(MAX_BROWSER_UPLOAD_BYTES * 1.4) + 65536
             : MAX_BROWSER_UPLOAD_BYTES
           if (Number.isFinite(declaredLen) && declaredLen > rawCeiling) {
-            return jsonResponse(413, { error: `面板单文件上传上限为 ${formatBytes(MAX_BROWSER_UPLOAD_BYTES)}，更大文件请让 AI 调用 mcloud_drive_upload 从本机磁盘直传` })
+            return jsonResponse(413, { error: `单次直传上限为 ${formatBytes(MAX_BROWSER_UPLOAD_BYTES)}，更大文件请使用分片上传接口` })
           }
           let data
           let fileName = ''
           let parentFileId = ''
           let remoteDir = '/'
           let renameMode = 'auto_rename'
+          let accountId = ''
           if (contentType.includes('application/json')) {
             const body = await readJsonBody(request)
             fileName = String(body.fileName ?? '').trim()
             parentFileId = String(body.parentFileId ?? '').trim()
             remoteDir = String(body.remoteDir ?? '/').trim() || '/'
             renameMode = String(body.renameMode ?? 'auto_rename').trim() || 'auto_rename'
+            accountId = String(body.accountId ?? '').trim()
             data = Buffer.from(String(body.base64 ?? ''), 'base64')
           } else {
             const decodeHeader = (key) => {
@@ -875,13 +1419,15 @@ export function apply(ctx, config) {
             parentFileId = decodeHeader('x-mcloud-parent-id')
             remoteDir = decodeHeader('x-mcloud-remote-dir') || '/'
             renameMode = decodeHeader('x-mcloud-rename-mode') || 'auto_rename'
+            accountId = decodeHeader('x-mcloud-account-id')
             data = Buffer.from(await request.arrayBuffer())
           }
           if (data.length > MAX_BROWSER_UPLOAD_BYTES) {
-            return jsonResponse(413, { error: `面板单文件上传上限为 ${formatBytes(MAX_BROWSER_UPLOAD_BYTES)}，更大文件请让 AI 调用 mcloud_drive_upload 从本机磁盘直传` })
+            return jsonResponse(413, { error: `单次直传上限为 ${formatBytes(MAX_BROWSER_UPLOAD_BYTES)}，更大文件请使用分片上传接口` })
           }
+          const account = await readDriveAccountOf(ctx, config, accountId)
           const uploaded = await uploadDriveBuffer({
-            authorization: credential.authorization,
+            authorization: account.authorization,
             signal: request.signal,
             data,
             fileName,
@@ -895,6 +1441,183 @@ export function apply(ctx, config) {
         }
       },
     }))
+
+    // 面板大文件分片流式上传（单分片 <= 8 MB，单文件最高 512 MB），落盘临时文件后走 uploadDriveFile（支持秒传与 100 MB 云端分片）。
+    const uploadSessions = new Map()
+    const cleanupUploadSession = async (sessionId) => {
+      const session = uploadSessions.get(sessionId)
+      if (!session) return
+      uploadSessions.delete(sessionId)
+      try { await session.handle?.close?.() } catch { /* ignore */ }
+      session.handle = null
+      if (session.dir) {
+        try { await fsRm(session.dir, { recursive: true, force: true }) } catch { /* ignore */ }
+      }
+    }
+    const pruneExpiredSessions = async () => {
+      const now = Date.now()
+      for (const [id, session] of [...uploadSessions.entries()]) {
+        if (now - session.touchedAt > UPLOAD_SESSION_TTL_MS) {
+          await cleanupUploadSession(id)
+        }
+      }
+    }
+
+    connected.effect(() => {
+      const unregInit = registry.register({
+        path: DRIVE_UPLOAD_INIT_ROUTE,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        fetch: async (request) => {
+          try {
+            assertPanelWritable()
+            await pruneExpiredSessions()
+            if (uploadSessions.size >= MAX_ACTIVE_UPLOAD_SESSIONS) {
+              return jsonResponse(429, { error: '同时进行的面板上传任务过多，请稍后再试' })
+            }
+            const body = await readJsonBody(request)
+            const fileName = String(body?.fileName ?? '').trim()
+            const size = Number(body?.size)
+            if (!fileName || fileName.includes('/') || fileName.includes('\\')) {
+              return jsonResponse(400, { error: '文件名不合法' })
+            }
+            if (!Number.isSafeInteger(size) || size <= 0) {
+              return jsonResponse(400, { error: '文件大小必须为正整数（空文件无法上传）' })
+            }
+            if (size > MAX_PANEL_CHUNKED_UPLOAD_BYTES) {
+              return jsonResponse(413, { error: `面板分片上传上限为 ${formatBytes(MAX_PANEL_CHUNKED_UPLOAD_BYTES)}，更大文件请让 AI 调用 mcloud_drive_upload 从本机磁盘直传` })
+            }
+            const account = await readDriveAccountOf(ctx, config, String(body?.accountId ?? '').trim())
+            const dir = await mkdtemp(join(tmpdir(), 'mcloud-up-'))
+            const tempPath = join(dir, 'payload.bin')
+            let handle = null
+            try {
+              handle = await fsOpen(tempPath, 'wx', 0o600)
+            } catch (error) {
+              await fsRm(dir, { recursive: true, force: true }).catch(() => {})
+              throw error
+            }
+            const uploadId = randomBytes(12).toString('hex')
+            uploadSessions.set(uploadId, {
+              uploadId,
+              dir,
+              tempPath,
+              handle,
+              fileName,
+              size,
+              received: 0,
+              expectedIndex: 0,
+              parentFileId: String(body?.parentFileId ?? '').trim(),
+              remoteDir: String(body?.remoteDir ?? '/').trim() || '/',
+              renameMode: String(body?.renameMode ?? 'auto_rename').trim() || 'auto_rename',
+              accountId: account.id,
+              touchedAt: Date.now(),
+              finalizing: false,
+            })
+            return jsonResponse(200, { uploadId, chunkSize: MAX_PANEL_CHUNK_BYTES, maxSize: MAX_PANEL_CHUNKED_UPLOAD_BYTES })
+          } catch (error) {
+            return driveErrorResponse(error)
+          }
+        },
+      })
+
+      const unregChunk = registry.register({
+        path: DRIVE_UPLOAD_CHUNK_ROUTE,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        fetch: async (request) => {
+          try {
+            assertPanelWritable()
+            const uploadId = String(request.headers?.get?.('x-mcloud-upload-id') || '').trim()
+            const chunkIndex = Number(request.headers?.get?.('x-mcloud-chunk-index'))
+            const session = uploadSessions.get(uploadId)
+            if (!session || session.finalizing) return jsonResponse(404, { error: '上传会话不存在或已结束' })
+            if (!Number.isInteger(chunkIndex) || chunkIndex !== session.expectedIndex) {
+              return jsonResponse(409, { error: `分片序号不匹配：预期 ${session.expectedIndex}，实际 ${chunkIndex}` })
+            }
+            const chunk = Buffer.from(await request.arrayBuffer())
+            if (!chunk.length || chunk.length > MAX_PANEL_CHUNK_BYTES) {
+              return jsonResponse(413, { error: `分片大小异常（单分片上限 ${formatBytes(MAX_PANEL_CHUNK_BYTES)}）` })
+            }
+            if (session.received + chunk.length > session.size) {
+              await cleanupUploadSession(uploadId)
+              return jsonResponse(400, { error: '接收字节数超出声明文件大小，已中止本次上传' })
+            }
+            let offset = 0
+            while (offset < chunk.length) {
+              const { bytesWritten } = await session.handle.write(chunk, offset, chunk.length - offset, session.received + offset)
+              if (!Number.isInteger(bytesWritten) || bytesWritten <= 0) throw new Error('写入临时上传分片失败')
+              offset += bytesWritten
+            }
+            session.received += chunk.length
+            session.expectedIndex += 1
+            session.touchedAt = Date.now()
+            return jsonResponse(200, { uploadId, received: session.received, total: session.size, nextIndex: session.expectedIndex })
+          } catch (error) {
+            return driveErrorResponse(error)
+          }
+        },
+      })
+
+      const unregFinish = registry.register({
+        path: DRIVE_UPLOAD_FINISH_ROUTE,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        fetch: async (request) => {
+          let uploadId = ''
+          try {
+            assertPanelWritable()
+            const body = await readJsonBody(request)
+            uploadId = String(body?.uploadId ?? '').trim()
+            const session = uploadSessions.get(uploadId)
+            if (!session || session.finalizing) return jsonResponse(404, { error: '上传会话不存在或已在完成中' })
+            if (session.received !== session.size) {
+              await cleanupUploadSession(uploadId)
+              return jsonResponse(400, { error: `上传数据不完整：预期 ${session.size} 字节，已接收 ${session.received} 字节` })
+            }
+            session.finalizing = true
+            await session.handle.sync().catch(() => {})
+            await session.handle.close()
+            session.handle = null
+            const account = await readDriveAccountOf(ctx, config, session.accountId)
+            const uploaded = await uploadDriveFile({
+              authorization: account.authorization,
+              localPath: session.tempPath,
+              parentFileId: session.parentFileId || undefined,
+              remoteDir: session.remoteDir,
+              remoteName: session.fileName,
+              renameMode: session.renameMode,
+              signal: request.signal,
+            })
+            return jsonResponse(200, uploaded)
+          } catch (error) {
+            return driveErrorResponse(error)
+          } finally {
+            if (uploadId) await cleanupUploadSession(uploadId)
+          }
+        },
+      })
+
+      const unregAbort = registry.register({
+        path: DRIVE_UPLOAD_ABORT_ROUTE,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        fetch: async (request) => {
+          const body = await readJsonBody(request)
+          const uploadId = String(body?.uploadId ?? '').trim()
+          if (uploadId) await cleanupUploadSession(uploadId)
+          return jsonResponse(200, { ok: true })
+        },
+      })
+
+      return () => {
+        for (const id of [...uploadSessions.keys()]) void cleanupUploadSession(id)
+        unregInit?.()
+        unregChunk?.()
+        unregFinish?.()
+        unregAbort?.()
+      }
+    })
   })
 
   ctx.inject(['commands'], (commandable) => {
@@ -945,16 +1668,33 @@ export function apply(ctx, config) {
 
     commandable.commands.register({
       name: 'mcloud',
-      description: '移动云盘灵犀：查看登录状态、可用模型与剩余额度',
+      description: '移动云盘灵犀：查看账号池状态、令牌有效期预警、可用模型与剩余额度',
       handler: async () => {
         try {
           const status = await describeAccount(ctx, config)
-          const lines = [
-            `账号：${status.account || '未知'}`,
-            `可用模型：${status.models} 个（${status.modelNames.slice(0, 6).join('、')}${status.models > 6 ? ' …' : ''}）`,
-          ]
-          if (status.balance) lines.push(`本月剩余 Token：${status.balance}（共 ${status.granted}）`)
-          if (status.expiresAt) lines.push(`令牌有效期至：${status.expiresAt}`)
+          const formatExpiryNote = (expiry) => {
+            if (!expiry || expiry.status === 'unknown') return ''
+            if (expiry.status === 'expired') return ' ⚠️ 令牌已过期'
+            if (expiry.status === 'expiring') return ` ⚠️ 将在 ${expiry.remainingDays} 天内过期`
+            return `（剩余约 ${expiry.remainingDays} 天）`
+          }
+          const lines = []
+          if (status.accounts.length > 1) {
+            lines.push(`账号池：共 ${status.accounts.length} 个（故障转移：${status.autoFailover ? '开启' : '关闭'}）`)
+            if (status.totalBalance) lines.push(`启用账号总剩余 Token：${status.totalBalance}`)
+            for (const acc of status.accounts) {
+              const stateTag = !acc.enabled ? ' [已停用]' : !acc.usable ? ' [不可用]' : ''
+              const balText = acc.balance ? ` · 剩余 ${acc.balance}` : ''
+              const expText = formatExpiryNote(acc.expiry)
+              lines.push(`- ${acc.label}${stateTag}${balText}${expText}`)
+            }
+          } else {
+            lines.push(`账号：${status.account || '未知'}`)
+            if (status.balance) lines.push(`本月剩余 Token：${status.balance}（共 ${status.granted}）`)
+            if (status.expiresAt) lines.push(`令牌有效期至：${status.expiresAt}${formatExpiryNote(status.expiry)}`)
+          }
+          lines.push(`可用模型：${status.models} 个（${status.modelNames.slice(0, 6).join('、')}${status.models > 6 ? ' …' : ''}）`)
+          lines.push(`联网搜索：${status.webSearchEnabled ? '开启' : '关闭'}`)
           return { kind: 'success', text: lines.join('\n') }
         } catch (error) {
           return { kind: 'error', text: String(error?.message ?? error) }
@@ -968,7 +1708,7 @@ export function apply(ctx, config) {
       input: { hint: '云盘路径（默认 /）、quota、shares 或 trash' },
       handler: async (invocation) => {
         try {
-          const credential = await readCredentialOf(ctx, config)
+          const credential = await readDriveAccountOf(ctx, config)
           const rawArg = String(invocation?.rawInput ?? '').trim()
           if (/^(quota|容量|空间)$/i.test(rawArg)) {
             const quota = await getDiskQuota({ authorization: credential.authorization, signal: invocation?.signal })

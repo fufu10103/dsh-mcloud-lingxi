@@ -72,8 +72,8 @@ test('the client module loads without requiring anything', () => {
   const module = loadClientModule()
   assert.equal(typeof module.apply, 'function')
   assert.ok(Array.isArray(module.inject))
-  assert.ok(module.inject.includes('remote:credentials'), 'must use DSH 0.4 colon associate service key')
-  assert.ok(!module.inject.includes('remote.credentials'), 'must not use deprecated dot associate service key')
+  assert.ok(module.inject.includes('remote.credentials'), 'must match the namespace service key provided by DSH 0.3')
+  assert.ok(!module.inject.includes('remote:credentials'), 'DSH 0.3 does not provide a colon-qualified credentials service')
 })
 
 test('apply registers its copy with the locale service', () => {
@@ -360,4 +360,54 @@ test('cancelling an upload aborts the request and stops the next file', async ()
   await settle()
   assert.deepEqual(sent, ['first'])
   assert.equal(ui.button('driveUpload').props.disabled, false)
+})
+
+test('panel previews markdown files and copies cloud file chat reference', async () => {
+  const ui = await mountPanel((op) => {
+    if (op === 'preview') return { kind: 'text', name: 'doc.md', text: '# Hello Cloud', truncated: false }
+    return { items: [file('doc.md')] }
+  })
+  ui.click('driveActPreview')
+  await settle()
+  assert.ok(ui.hasText('# Hello Cloud'))
+  ui.click('drivePreviewClose')
+  assert.ok(!ui.hasText('# Hello Cloud'))
+})
+
+test('batch multi-select opens move card and submits batch move action', async () => {
+  const actions = []
+  const ui = await mountPanel((op, _params, options) => {
+    if (op === 'action') actions.push(JSON.parse(options.body))
+    return { items: [file('a.txt'), file('b.txt')] }
+  })
+  const checkboxes = ui.frame().filter((n) => n.props?.type === 'checkbox')
+  assert.equal(checkboxes.length, 3, 'select-all + two rows')
+  checkboxes[0].props.onChange()
+  ui.click('driveActMove')
+  ui.frame().find((n) => n.props?.placeholder === 'driveDestPlaceholder').props.onChange({ target: { value: '/Docs' } })
+  ui.click('driveMoveConfirm')
+  await settle()
+  assert.deepEqual(actions, [{ op: 'move', fileIds: ['a.txt', 'b.txt'], toParentPath: '/Docs' }])
+})
+
+test('sliceable files larger than 32 MB use chunked upload init/chunk/finish and files over 512 MB are skipped', async () => {
+  const ops = []
+  const ui = await mountPanel((op, _params, options) => {
+    if (op === 'list') return { items: [] }
+    ops.push(op)
+    if (op === 'init') return { uploadId: 'u-big', chunkSize: 8 * 1024 * 1024 }
+    if (op === 'chunk') return { received: 1, total: 5 }
+    if (op === 'finish') return { fileId: 'f-big', rapid: true }
+    return {}
+  })
+  const bigFile = {
+    name: 'video.mp4',
+    size: 34 * 1024 * 1024,
+    slice: (start, end) => new Uint8Array(Math.min(4, end - start)),
+  }
+  const giantFile = { name: 'giant.iso', size: 600 * 1024 * 1024, slice: () => new Uint8Array(1) }
+  ui.frame().find((n) => n.props?.type === 'file').props.onChange({ target: { files: [bigFile, giantFile] } })
+  await settle()
+  assert.deepEqual(ops, ['init', 'chunk', 'chunk', 'chunk', 'chunk', 'chunk', 'finish'])
+  assert.ok(ui.hasText('giant.iso — driveUploadTooBigChunked'))
 })

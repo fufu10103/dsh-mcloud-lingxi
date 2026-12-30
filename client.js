@@ -23,18 +23,29 @@ window.__ModuleLoader__.load({
     const STATUS_ROUTE = '/api/mcloud-lingxi/status'
     const DOCK_ROUTE = '/api/mcloud-lingxi/dock'
     const ENABLED_MODELS_ROUTE = '/api/mcloud-lingxi/enabled-models'
+    const ACCOUNTS_ROUTE = '/api/mcloud-lingxi/accounts'
+    const CHAT_PREFS_ROUTE = '/api/mcloud-lingxi/chat'
     const DRIVE_ROUTE = '/api/mcloud-lingxi/drive'
     const DRIVE_QUOTA_ROUTE = '/api/mcloud-lingxi/drive/quota'
     const DRIVE_LIST_ROUTE = '/api/mcloud-lingxi/drive/list'
     const DRIVE_SEARCH_ROUTE = '/api/mcloud-lingxi/drive/search'
     const DRIVE_LINK_ROUTE = '/api/mcloud-lingxi/drive/link'
+    const DRIVE_PREVIEW_ROUTE = '/api/mcloud-lingxi/drive/preview'
+    const DRIVE_CLEANUP_ROUTE = '/api/mcloud-lingxi/drive/chat-attachments'
     const DRIVE_TRASH_ROUTE = '/api/mcloud-lingxi/drive/trash'
     const DRIVE_SHARES_ROUTE = '/api/mcloud-lingxi/drive/shares'
     const DRIVE_ACTION_ROUTE = '/api/mcloud-lingxi/drive/action'
     const DRIVE_UPLOAD_ROUTE = '/api/mcloud-lingxi/drive/upload'
+    const DRIVE_UPLOAD_INIT_ROUTE = '/api/mcloud-lingxi/drive/upload/init'
+    const DRIVE_UPLOAD_CHUNK_ROUTE = '/api/mcloud-lingxi/drive/upload/chunk'
+    const DRIVE_UPLOAD_FINISH_ROUTE = '/api/mcloud-lingxi/drive/upload/finish'
+    const DRIVE_UPLOAD_ABORT_ROUTE = '/api/mcloud-lingxi/drive/upload/abort'
     const MAX_BROWSER_UPLOAD_BYTES = 32 * 1024 * 1024
+    const MAX_CHUNKED_UPLOAD_BYTES = 512 * 1024 * 1024
+    const PANEL_UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024
     const SHARE_PAGE_SIZE = 100
     const DRIVE_PANEL_ID = 'mcloud-drive'
+    const PREVIEW_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|txt|md|markdown|json|jsonl|js|mjs|cjs|ts|tsx|jsx|py|css|scss|html|htm|xml|yml|yaml|csv|tsv|log|sh|bash|ps1|bat|ini|conf|cfg|toml|sql|go|rs|java|kt|c|h|cpp|hpp|vue|svelte|gitignore)$/i
 
     const DOCK_STYLES = `
 .mcloud-credits-dock{position:relative;display:inline-flex;align-items:center;min-width:0;max-width:100%;font:inherit}
@@ -59,7 +70,10 @@ window.__ModuleLoader__.load({
 .mcloud-credits-account{display:flex;align-items:center;gap:7px;min-width:0;font-size:12px;line-height:18px}
 .mcloud-credits-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-label-dimmed)}
 .mcloud-credits-dot-ok{background:var(--dsw-alias-state-success-primary)}
+.mcloud-credits-dot-warn{background:var(--dsw-alias-state-warning-primary,#d97706)}
 .mcloud-credits-dot-error{background:var(--dsw-alias-state-error-primary)}
+.mcloud-credits-expiry{flex:none;padding:0 5px;border-radius:4px;font-size:10px;line-height:15px;border:1px solid var(--dsw-alias-state-warning-primary,#d97706);color:var(--dsw-alias-state-warning-primary,#d97706)}
+.mcloud-credits-expiry-err{border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary)}
 .mcloud-credits-name{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-secondary)}
 .mcloud-credits-balance{flex:none;color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums}
 .mcloud-credits-empty{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
@@ -238,6 +252,76 @@ window.__ModuleLoader__.load({
         driveActionDone: '操作完成。',
         driveNeedSignIn: '尚未登录移动云盘。请先前往「设置 → 移动云盘」登录，或在对话里运行 /mcloud-login。',
         driveLoadingList: '正在加载移动云盘数据…',
+        accountsTitle: '多账号池与自动故障转移',
+        accountsHint: '添加多个移动云盘账号后，顶部额度条自动汇总可用余额；主账号额度耗尽、限流或失效时自动切换备用账号。',
+        accountsFailover: '启用多账号自动故障转移',
+        accountsFailoverDesc: '当主账号限流、额度耗尽、令牌失效或正在切模型排队时，在回复输出前自动切换到下一个可用账号。',
+        accountsAddTitle: '添加备用账号',
+        accountsAddLabelPlaceholder: '备注名（可选，如 备用号）',
+        accountsAddTokenPlaceholder: '粘贴备用账号的 Basic 令牌或 Base64',
+        accountsAddBtn: '添加令牌账号',
+        accountsAddBrowser: '浏览器登录新增账号',
+        accountsPrimaryBadge: '主账号',
+        accountsDriveDefault: '默认云盘',
+        accountsSetDriveDefault: '设为云盘默认',
+        accountsUp: '上移',
+        accountsDown: '下移',
+        accountsEnable: '启用',
+        accountsDisable: '停用',
+        accountsDisabledBadge: '已停用',
+        accountsRemove: '移除',
+        accountsAdded: '备用账号已添加到账号池。',
+        accountsUpdated: '账号池设置已更新。',
+        accountsRemoved: '已移除该备用账号并清除其保存的令牌。',
+        expiryExpiring: '剩 {days} 天过期',
+        expiryExpired: '已过期',
+        expiryOk: '有效剩 {days} 天',
+        expiryWarnBanner: '令牌即将过期（剩余约 {days} 天），建议尽快重新登录或更新令牌。',
+        expiryExpiredBanner: '令牌已过期，请重新登录或粘贴新的 Basic 令牌。',
+        chatOptionsTitle: '灵犀对话选项',
+        webSearchLabel: '默认开启联网搜索',
+        webSearchDesc: '开启后灵犀每轮对话附带联网搜索；纯写代码或本地分析时关闭可减少外部搜索噪声。',
+        chatSaved: '对话选项已保存，下一轮生效。',
+        driveWhitelistLabel: 'Agent 允许访问的云盘目录白名单',
+        driveWhitelistPlaceholder: '每行一个云盘绝对路径，例如：/AI空间 或 /DSH工作区（留空表示不限制）',
+        driveWhitelistHint: '填写后，5 个云盘 Agent 工具仅可访问白名单目录及其子目录，禁止跨目录与回收站还原操作。',
+        driveCleanupTitle: '清理灵犀对话临时附件',
+        driveCleanupHint: '扫描并清理 /AI空间/AI助手/对话文件 中的历史对话附件（仅移入回收站，可还原）。',
+        driveCleanupAll: '全部历史附件',
+        driveCleanupWeek: '7 天前的附件',
+        driveCleanupMonth: '30 天前的附件',
+        driveCleanupScan: '扫描预览',
+        driveCleanupRun: '移入回收站',
+        driveCleanupConfirm: '确认将这 {count} 个临时附件（{size}）移入回收站吗？',
+        driveCleanupEmpty: '当前条件下没有需要清理的对话临时附件。',
+        driveCleanupSummary: '共 {total} 个文件（{totalSize}），符合清理条件 {matched} 个（{matchedSize}）。',
+        driveCleanupDone: '已将 {count} 个临时附件移入回收站。',
+        driveActPreview: '预览',
+        driveActRefChat: '引用',
+        driveActMove: '移动',
+        driveActCopyTo: '复制到',
+        driveRefCopied: '已复制云盘文件引用，粘贴到灵犀对话即可免重复上传直接提问。',
+        drivePreviewTitle: '文件预览：{name}',
+        drivePreviewLoading: '正在加载预览…',
+        drivePreviewTruncated: '内容较长，仅展示前段文本，完整内容请下载查看。',
+        drivePreviewClose: '关闭预览',
+        driveBatchSelected: '已选 {count} 项',
+        driveBatchShare: '批量分享',
+        driveBatchTrash: '批量删除',
+        driveBatchClear: '取消选择',
+        driveMoveTitle: '移动 {count} 项到目标目录',
+        driveCopyTitle: '复制 {count} 项到目标目录',
+        driveDestPlaceholder: '输入目标目录路径，如 /文档',
+        driveDestRoot: '根目录 /',
+        driveDestParent: '上级目录',
+        driveMoveConfirm: '确认移动',
+        driveCopyConfirm: '确认复制',
+        driveTrashBatchQuestion: '要将选中的 {count} 个项目移入回收站吗？',
+        driveDropHint: '松开鼠标即可上传文件到当前目录（支持最大 512 MB 分片上传）',
+        driveUploadChunking: '分片上传 {name} ({percent}%)…',
+        driveUploadRapid: '（含 {count} 个秒传）',
+        driveUploadTooBigChunked: '超过面板单文件 512 MB 上限，请让 AI 调用 mcloud_drive_upload 上传。',
+        driveAccountSwitch: '当前云盘账号',
       },
       en: {
         nav: 'Mobile Cloud',
@@ -389,6 +473,76 @@ window.__ModuleLoader__.load({
         driveActionDone: 'Done.',
         driveNeedSignIn: 'Not signed in to China Mobile Cloud. Sign in under Settings → Mobile Cloud or run /mcloud-login.',
         driveLoadingList: 'Loading cloud drive…',
+        accountsTitle: 'Account Pool & Auto-Failover',
+        accountsHint: 'Add multiple China Mobile Cloud accounts to aggregate credits and automatically fail over when the primary account is exhausted, rate-limited, or expired.',
+        accountsFailover: 'Enable automatic failover across accounts',
+        accountsFailoverDesc: 'Before any reply output starts, automatically switch to the next healthy enabled account on rate limit, exhaustion, auth error, or switch congestion.',
+        accountsAddTitle: 'Add backup account',
+        accountsAddLabelPlaceholder: 'Label (optional, e.g. Backup)',
+        accountsAddTokenPlaceholder: 'Paste Basic token or base64 payload',
+        accountsAddBtn: 'Add token account',
+        accountsAddBrowser: 'Add via browser sign-in',
+        accountsPrimaryBadge: 'Primary',
+        accountsDriveDefault: 'Default Drive',
+        accountsSetDriveDefault: 'Set Drive default',
+        accountsUp: 'Up',
+        accountsDown: 'Down',
+        accountsEnable: 'Enable',
+        accountsDisable: 'Disable',
+        accountsDisabledBadge: 'Disabled',
+        accountsRemove: 'Remove',
+        accountsAdded: 'Backup account added to pool.',
+        accountsUpdated: 'Account pool updated.',
+        accountsRemoved: 'Backup account removed and its saved token cleared.',
+        expiryExpiring: '{days}d left',
+        expiryExpired: 'Expired',
+        expiryOk: '{days}d left',
+        expiryWarnBanner: 'Token expires soon (~{days} day(s) left). Sign in again or paste a fresh token.',
+        expiryExpiredBanner: 'Token has expired. Please sign in again or paste a fresh Basic token.',
+        chatOptionsTitle: 'Lingxi Chat Options',
+        webSearchLabel: 'Enable web search by default',
+        webSearchDesc: 'Include live web search on Lingxi chat turns; turn off for cleaner offline coding or local analysis.',
+        chatSaved: 'Chat options saved for the next turn.',
+        driveWhitelistLabel: 'Allowed Cloud Drive directories for Agent tools',
+        driveWhitelistPlaceholder: 'One absolute cloud path per line, e.g. /AI空间 or /DSH工作区 (empty = unrestricted)',
+        driveWhitelistHint: 'Restricts all 5 drive agent tools to these folders and their subfolders, blocking outside paths and recycle-bin restores.',
+        driveCleanupTitle: 'Clean Up Temporary Chat Attachments',
+        driveCleanupHint: 'Scan and move old auto-uploaded chat files under /AI空间/AI助手/对话文件 to the recycle bin (recoverable).',
+        driveCleanupAll: 'All chat attachments',
+        driveCleanupWeek: 'Older than 7 days',
+        driveCleanupMonth: 'Older than 30 days',
+        driveCleanupScan: 'Scan preview',
+        driveCleanupRun: 'Move to recycle bin',
+        driveCleanupConfirm: 'Move {count} temporary chat file(s) ({size}) to the recycle bin?',
+        driveCleanupEmpty: 'No matching temporary chat attachments found.',
+        driveCleanupSummary: '{total} file(s) ({totalSize}) total; {matched} matched ({matchedSize}).',
+        driveCleanupDone: 'Moved {count} temporary attachment(s) to the recycle bin.',
+        driveActPreview: 'Preview',
+        driveActRefChat: 'Ref',
+        driveActMove: 'Move',
+        driveActCopyTo: 'Copy to',
+        driveRefCopied: 'Cloud file reference copied. Paste it into Lingxi chat to ask without re-uploading.',
+        drivePreviewTitle: 'Preview: {name}',
+        drivePreviewLoading: 'Loading preview…',
+        drivePreviewTruncated: 'Showing the beginning of a large file. Download to view the full content.',
+        drivePreviewClose: 'Close preview',
+        driveBatchSelected: '{count} selected',
+        driveBatchShare: 'Share selected',
+        driveBatchTrash: 'Trash selected',
+        driveBatchClear: 'Clear',
+        driveMoveTitle: 'Move {count} item(s) to folder',
+        driveCopyTitle: 'Copy {count} item(s) to folder',
+        driveDestPlaceholder: 'Destination cloud path, e.g. /Docs',
+        driveDestRoot: 'Root /',
+        driveDestParent: 'Parent',
+        driveMoveConfirm: 'Confirm move',
+        driveCopyConfirm: 'Confirm copy',
+        driveTrashBatchQuestion: 'Move {count} selected item(s) to the recycle bin?',
+        driveDropHint: 'Drop files here to upload to the current folder (up to 512 MB chunked upload)',
+        driveUploadChunking: 'Chunking {name} ({percent}%)…',
+        driveUploadRapid: '({count} rapid)',
+        driveUploadTooBigChunked: 'Exceeds the 512 MB panel limit. Use mcloud_drive_upload instead.',
+        driveAccountSwitch: 'Active Drive account',
       },
     }
 
@@ -439,12 +593,16 @@ window.__ModuleLoader__.load({
           : []
       return rows.map((account, index) => {
         const balance = account.credits?.balance
+        const expiry = account.expiry || null
         return {
           key: `${account.id || account.label || 'account'}:${index}`,
           label: account.label || account.id || account.account || `#${index + 1}`,
           balance: Number.isFinite(Number(balance)) ? Number(balance) : null,
           exhausted: Number(balance) <= 0,
-          error: Boolean(account.creditsError),
+          enabled: account.enabled !== false,
+          expiryStatus: expiry?.status || 'unknown',
+          remainingDays: expiry?.remainingDays ?? null,
+          error: Boolean(account.creditsError) || expiry?.status === 'expired',
         }
       })
     }
@@ -639,8 +797,9 @@ window.__ModuleLoader__.load({
         ? fill(t('dockModel'), { name: modelName }) + (ratio === null ? '' : ` · ${ratio}x`)
         : ''
       const available = isDockAvailable(data)
+      const hasExpiryWarn = (Number(data?.expiringCount) || 0) > 0 || (Number(data?.expiredCount) || 0) > 0
       const amount = available
-        ? `${formatCreditAmount(data.credits?.balance ?? accounts.reduce((total, account) => total + (account.balance || 0), 0))} ${t('unit')}`
+        ? `${formatCreditAmount(data.credits?.balance ?? accounts.filter((a) => a.enabled).reduce((total, account) => total + (account.balance || 0), 0))} ${t('unit')}${hasExpiryWarn ? ' ⚠' : ''}`
         : data?.signedIn === false
           ? t('creditsDockEmpty')
           : fill(t('creditsDock'), { amount: '—' })
@@ -678,14 +837,21 @@ window.__ModuleLoader__.load({
             className: 'mcloud-credits-account',
           },
           h('span', {
-            className: `mcloud-credits-dot ${account.error ? 'mcloud-credits-dot-error' : account.balance !== null ? 'mcloud-credits-dot-ok' : ''}`,
+            className: `mcloud-credits-dot ${!account.enabled ? '' : account.error ? 'mcloud-credits-dot-error' : account.expiryStatus === 'expiring' ? 'mcloud-credits-dot-warn' : account.balance !== null ? 'mcloud-credits-dot-ok' : ''}`,
             'aria-hidden': true,
           }),
           h('span', { className: 'mcloud-credits-name', title: account.label }, account.label),
-          h('span', {
-            className: 'mcloud-credits-balance',
-            title: account.exhausted ? t('creditsDockExhausted') : undefined,
-          }, account.balance === null ? t('creditsDockExhausted') : `${formatCreditAmount(account.balance)} ${t('unit')}`))))
+          account.expiryStatus === 'expired'
+            ? h('span', { className: 'mcloud-credits-expiry mcloud-credits-expiry-err' }, t('expiryExpired'))
+            : account.expiryStatus === 'expiring'
+              ? h('span', { className: 'mcloud-credits-expiry' }, fill(t('expiryExpiring'), { days: account.remainingDays ?? 1 }))
+              : null,
+          !account.enabled
+            ? h('span', { className: 'mcloud-credits-expiry' }, t('accountsDisabledBadge'))
+            : h('span', {
+              className: 'mcloud-credits-balance',
+              title: account.exhausted ? t('creditsDockExhausted') : undefined,
+            }, account.balance === null ? t('creditsDockExhausted') : `${formatCreditAmount(account.balance)} ${t('unit')}`))))
           : h('p', { className: 'mcloud-credits-empty' }, data?.signedIn === false ? t('creditsDockEmpty') : error || t('creditsDockEmpty')),
         error && hasAccountData
           ? h('p', { className: 'mcloud-credits-message', role: 'status' }, error)
@@ -730,7 +896,13 @@ window.__ModuleLoader__.load({
       const [message, setMessage] = React.useState(null)
       const [statusData, setStatusData] = React.useState(null)
       const [dockDraft, setDockDraft] = React.useState({ credits: true, modelDetail: true })
-      const [driveDraft, setDriveDraft] = React.useState({ enabled: true, readOnly: false })
+      const [driveDraft, setDriveDraft] = React.useState({ enabled: true, readOnly: false, allowedPathsText: '' })
+      const [chatDraft, setChatDraft] = React.useState({ webSearchEnabled: true, autoFailover: true })
+      const [newAccountLabel, setNewAccountLabel] = React.useState('')
+      const [newAccountToken, setNewAccountToken] = React.useState('')
+      const [cleanupDays, setCleanupDays] = React.useState(0)
+      const [cleanupSummary, setCleanupSummary] = React.useState(null)
+      const [cleanupConfirm, setCleanupConfirm] = React.useState(false)
       const [modelDraft, setModelDraft] = React.useState([])
       const [settingsBusy, setSettingsBusy] = React.useState('')
       const [settingsMessage, setSettingsMessage] = React.useState(null)
@@ -765,6 +937,11 @@ window.__ModuleLoader__.load({
           setDriveDraft({
             enabled: next.drive?.enabled !== false,
             readOnly: next.drive?.readOnly === true,
+            allowedPathsText: Array.isArray(next.drive?.allowedPaths) ? next.drive.allowedPaths.join('\n') : '',
+          })
+          setChatDraft({
+            webSearchEnabled: next.chat?.webSearchEnabled !== false,
+            autoFailover: next.chat?.autoFailover !== false,
           })
           const list = Array.isArray(next.models) ? next.models : []
           const enabledIds = list.filter((model) => model.enabled !== false).map((model) => model.id)
@@ -813,11 +990,22 @@ window.__ModuleLoader__.load({
         setSettingsBusy('drive')
         setSettingsMessage(null)
         try {
+          const allowedPaths = String(driveDraft.allowedPathsText || '')
+            .split(/[\r\n,，;；]+/)
+            .map((entry) => entry.trim())
+            .filter(Boolean)
           const result = await postJson(DRIVE_ROUTE, {
             enabled: driveDraft.enabled === true,
             readOnly: driveDraft.readOnly === true,
+            allowedPaths,
           })
-          setStatusData((current) => ({ ...current, drive: result.drive || driveDraft, writable: result.writable }))
+          const savedDrive = result.drive || { ...driveDraft, allowedPaths }
+          setDriveDraft({
+            enabled: savedDrive.enabled !== false,
+            readOnly: savedDrive.readOnly === true,
+            allowedPathsText: Array.isArray(savedDrive.allowedPaths) ? savedDrive.allowedPaths.join('\n') : '',
+          })
+          setStatusData((current) => ({ ...current, drive: savedDrive, writable: result.writable }))
           setSettingsMessage({ kind: 'ok', text: t('driveSaved') })
         } catch (reason) {
           setSettingsMessage({ kind: 'error', text: fill(t('saveFailed'), { reason: dockErrorMessage(reason) }) })
@@ -825,6 +1013,96 @@ window.__ModuleLoader__.load({
           setSettingsBusy('')
         }
       }, [driveDraft, postJson, t])
+
+      const saveChatOptions = React.useCallback(async (patch = null) => {
+        const body = patch || { webSearchEnabled: chatDraft.webSearchEnabled === true, autoFailover: chatDraft.autoFailover === true }
+        setSettingsBusy('chat')
+        setSettingsMessage(null)
+        try {
+          const result = await postJson(CHAT_PREFS_ROUTE, body)
+          const nextChat = result.chat || { ...chatDraft, ...body }
+          setChatDraft({
+            webSearchEnabled: nextChat.webSearchEnabled !== false,
+            autoFailover: nextChat.autoFailover !== false,
+          })
+          setStatusData((current) => ({ ...current, chat: nextChat, writable: result.writable }))
+          setSettingsMessage({ kind: 'ok', text: t('chatSaved') })
+        } catch (reason) {
+          setSettingsMessage({ kind: 'error', text: fill(t('saveFailed'), { reason: dockErrorMessage(reason) }) })
+        } finally {
+          setSettingsBusy('')
+        }
+      }, [chatDraft, postJson, t])
+
+      const runPoolAction = React.useCallback(async (payload, okKey = 'accountsUpdated') => {
+        setSettingsBusy('accounts')
+        setSettingsMessage(null)
+        try {
+          const result = await postJson(ACCOUNTS_ROUTE, payload)
+          if (result.status) {
+            setStatusData(result.status)
+            if (result.status.chat) {
+              setChatDraft({
+                webSearchEnabled: result.status.chat.webSearchEnabled !== false,
+                autoFailover: result.status.chat.autoFailover !== false,
+              })
+            }
+          } else {
+            await readStatus()
+          }
+          setSettingsMessage({ kind: 'ok', text: t(okKey) })
+          return result
+        } catch (reason) {
+          setSettingsMessage({ kind: 'error', text: fill(t('saveFailed'), { reason: dockErrorMessage(reason) }) })
+          return null
+        } finally {
+          setSettingsBusy('')
+        }
+      }, [postJson, readStatus, t])
+
+      const addBackupAccount = React.useCallback(async () => {
+        const token = newAccountToken.trim()
+        if (!token) {
+          setSettingsMessage({ kind: 'error', text: t('emptyToken') })
+          return
+        }
+        const ok = await runPoolAction({ op: 'add', label: newAccountLabel.trim(), token }, 'accountsAdded')
+        if (ok) {
+          setNewAccountLabel('')
+          setNewAccountToken('')
+        }
+      }, [newAccountLabel, newAccountToken, runPoolAction, t])
+
+      const scanChatAttachments = React.useCallback(async () => {
+        setSettingsBusy('cleanup')
+        setSettingsMessage(null)
+        setCleanupConfirm(false)
+        try {
+          const response = await fetch(`${DRIVE_CLEANUP_ROUTE}?olderThanDays=${encodeURIComponent(String(cleanupDays))}`, { credentials: 'same-origin' })
+          const body = await response.json().catch(() => ({}))
+          if (!response.ok) throw new Error(dockErrorMessage({ status: response.status }, body))
+          setCleanupSummary(body)
+        } catch (reason) {
+          setSettingsMessage({ kind: 'error', text: fill(t('readFailed'), { reason: dockErrorMessage(reason) }) })
+        } finally {
+          setSettingsBusy('')
+        }
+      }, [cleanupDays, t])
+
+      const runChatCleanup = React.useCallback(async () => {
+        setSettingsBusy('cleanup')
+        setSettingsMessage(null)
+        try {
+          const res = await postJson(DRIVE_CLEANUP_ROUTE, { olderThanDays: cleanupDays })
+          setCleanupSummary(res)
+          setCleanupConfirm(false)
+          setSettingsMessage({ kind: 'ok', text: fill(t('driveCleanupDone'), { count: res.trashedIds?.length || 0 }) })
+        } catch (reason) {
+          setSettingsMessage({ kind: 'error', text: fill(t('saveFailed'), { reason: dockErrorMessage(reason) }) })
+        } finally {
+          setSettingsBusy('')
+        }
+      }, [cleanupDays, postJson, t])
 
       const saveModels = React.useCallback(async () => {
         if (!modelDraft.length) return
@@ -915,11 +1193,15 @@ window.__ModuleLoader__.load({
        * polls for the outcome, so the card turns into "signed in" on its own
        * when the window closes.
        */
-      const signInWithBrowser = React.useCallback(async () => {
+      const signInWithBrowser = React.useCallback(async (extra = null) => {
         setBusy(true)
         setMessage({ kind: 'info', text: t('browserOpening') })
         try {
-          const started = await fetch(SIGN_IN_ROUTE, { method: 'POST', credentials: 'include' })
+          const started = await fetch(SIGN_IN_ROUTE, {
+            method: 'POST',
+            credentials: 'include',
+            ...(extra ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(extra) } : {}),
+          })
           if (!started.ok) {
             const body = await started.json().catch(() => ({}))
             if (mounted.current) {
@@ -971,6 +1253,13 @@ window.__ModuleLoader__.load({
         return h('div', { className: 'mcloud-section' }, heading, intro,
           h('p', { className: 'mcloud-error' }, fill(t('readFailed'), { reason: state.reason })))
       }
+
+      const primaryExpiry = statusData?.expiry || null
+      const expiryBanner = primaryExpiry?.status === 'expired'
+        ? h('p', { className: 'mcloud-error', role: 'alert' }, t('expiryExpiredBanner'))
+        : primaryExpiry?.status === 'expiring'
+          ? h('p', { className: 'mcloud-warn-banner', role: 'status' }, fill(t('expiryWarnBanner'), { days: primaryExpiry.remainingDays ?? 1 }))
+          : null
 
       const statusLine = state.configured
         ? h('p', { className: 'mcloud-status' }, fill(t('signedIn'), { masked: state.masked || t('savedToken') }))
@@ -1068,48 +1357,117 @@ window.__ModuleLoader__.load({
             disabled: !writable || settingsBusy === 'dock',
             onClick: () => void saveDock(),
           }, settingsBusy === 'dock' ? t('saving') : t('save'))))
-      const driveSettings = h('section', { className: 'mcloud-panel mcloud-credits-settings', 'aria-label': t('driveTitle') },
-        h('div', { className: 'mcloud-settings-head' },
-          h('div', { className: 'mcloud-settings-heading' },
-            h('h3', { className: 'mcloud-credits-settings-title' }, t('driveTitle')),
-            h('p', { className: 'mcloud-hint' }, t('driveHint'))),
-          !writable ? h('span', { className: 'mcloud-readonly' }, t('displayNotWritable')) : null),
-        h('div', { className: 'mcloud-display-list' },
-          h('label', { className: 'mcloud-display-row' },
-            h('input', {
-              type: 'checkbox',
-              checked: driveDraft.enabled,
-              disabled: !writable || settingsBusy === 'drive',
-              onChange: (event) => setDriveDraft((value) => ({ ...value, enabled: event.target.checked })),
-            }),
-            h('span', { className: 'mcloud-display-text' },
-              h('span', { className: 'mcloud-display-label' }, t('driveEnabled')),
-              h('span', { className: 'mcloud-display-desc' }, t('driveEnabledDesc')))),
-          h('label', { className: 'mcloud-display-row' },
-            h('input', {
-              type: 'checkbox',
-              checked: driveDraft.readOnly,
+      const driveSettings = h(React.Fragment, null,
+        h('section', { className: 'mcloud-panel mcloud-credits-settings', 'aria-label': t('driveTitle') },
+          h('div', { className: 'mcloud-settings-head' },
+            h('div', { className: 'mcloud-settings-heading' },
+              h('h3', { className: 'mcloud-credits-settings-title' }, t('driveTitle')),
+              h('p', { className: 'mcloud-hint' }, t('driveHint'))),
+            !writable ? h('span', { className: 'mcloud-readonly' }, t('displayNotWritable')) : null),
+          h('div', { className: 'mcloud-display-list' },
+            h('label', { className: 'mcloud-display-row' },
+              h('input', {
+                type: 'checkbox',
+                checked: driveDraft.enabled,
+                disabled: !writable || settingsBusy === 'drive',
+                onChange: (event) => setDriveDraft((value) => ({ ...value, enabled: event.target.checked })),
+              }),
+              h('span', { className: 'mcloud-display-text' },
+                h('span', { className: 'mcloud-display-label' }, t('driveEnabled')),
+                h('span', { className: 'mcloud-display-desc' }, t('driveEnabledDesc')))),
+            h('label', { className: 'mcloud-display-row' },
+              h('input', {
+                type: 'checkbox',
+                checked: driveDraft.readOnly,
+                disabled: !writable || !driveDraft.enabled || settingsBusy === 'drive',
+                onChange: (event) => setDriveDraft((value) => ({ ...value, readOnly: event.target.checked })),
+              }),
+              h('span', { className: 'mcloud-display-text' },
+                h('span', { className: 'mcloud-display-label' }, t('driveReadOnly')),
+                h('span', { className: 'mcloud-display-desc' }, t('driveReadOnlyDesc'))))),
+          h('div', { className: 'mcloud-field-stack' },
+            h('label', { className: 'mcloud-label', htmlFor: 'mcloud-drive-whitelist' }, t('driveWhitelistLabel')),
+            h('textarea', {
+              id: 'mcloud-drive-whitelist',
+              className: 'mcloud-textarea',
+              rows: 3,
+              value: driveDraft.allowedPathsText,
+              placeholder: t('driveWhitelistPlaceholder'),
               disabled: !writable || !driveDraft.enabled || settingsBusy === 'drive',
-              onChange: (event) => setDriveDraft((value) => ({ ...value, readOnly: event.target.checked })),
+              onChange: (event) => setDriveDraft((value) => ({ ...value, allowedPathsText: event.target.value })),
             }),
-            h('span', { className: 'mcloud-display-text' },
-              h('span', { className: 'mcloud-display-label' }, t('driveReadOnly')),
-              h('span', { className: 'mcloud-display-desc' }, t('driveReadOnlyDesc'))))),
-        h('p', { className: 'mcloud-hint' }, t('driveCommandsNote')),
-        h('div', { className: 'mcloud-actions mcloud-actions-end' },
-          typeof props.openDrivePanel === 'function'
-            ? h('button', {
+            h('p', { className: 'mcloud-hint' }, t('driveWhitelistHint'))),
+          h('p', { className: 'mcloud-hint' }, t('driveCommandsNote')),
+          h('div', { className: 'mcloud-actions mcloud-actions-end' },
+            typeof props.openDrivePanel === 'function'
+              ? h('button', {
+                type: 'button',
+                className: 'mcloud-button',
+                onClick: () => props.openDrivePanel(),
+              }, t('driveOpenPanel'))
+              : null,
+            h('button', {
+              type: 'button',
+              className: 'mcloud-button mcloud-button-primary',
+              disabled: !writable || settingsBusy === 'drive',
+              onClick: () => void saveDrive(),
+            }, settingsBusy === 'drive' ? t('saving') : t('save')))),
+        h('section', { className: 'mcloud-panel mcloud-credits-settings', 'aria-label': t('driveCleanupTitle') },
+          h('div', { className: 'mcloud-settings-heading' },
+            h('h3', { className: 'mcloud-credits-settings-title' }, t('driveCleanupTitle')),
+            h('p', { className: 'mcloud-hint' }, t('driveCleanupHint'))),
+          h('div', { className: 'mcloud-actions', style: { flexWrap: 'wrap', alignItems: 'center' } },
+            h('select', {
+              className: 'mcloud-select',
+              value: String(cleanupDays),
+              disabled: settingsBusy === 'cleanup',
+              onChange: (event) => { setCleanupDays(Number(event.target.value) || 0); setCleanupSummary(null); setCleanupConfirm(false) },
+            },
+            h('option', { value: '0' }, t('driveCleanupAll')),
+            h('option', { value: '7' }, t('driveCleanupWeek')),
+            h('option', { value: '30' }, t('driveCleanupMonth'))),
+            h('button', {
               type: 'button',
               className: 'mcloud-button',
-              onClick: () => props.openDrivePanel(),
-            }, t('driveOpenPanel'))
+              disabled: settingsBusy === 'cleanup',
+              onClick: () => void scanChatAttachments(),
+            }, t('driveCleanupScan')),
+            cleanupSummary && cleanupSummary.matchedCount > 0 && !cleanupConfirm
+              ? h('button', {
+                type: 'button',
+                className: 'mcloud-button mcloud-button-danger',
+                disabled: settingsBusy === 'cleanup' || driveDraft.readOnly,
+                onClick: () => setCleanupConfirm(true),
+              }, t('driveCleanupRun'))
+              : null),
+          cleanupSummary
+            ? h('p', { className: 'mcloud-hint' },
+              cleanupSummary.matchedCount === 0
+                ? t('driveCleanupEmpty')
+                : fill(t('driveCleanupSummary'), {
+                  total: cleanupSummary.totalCount,
+                  totalSize: cleanupSummary.totalText,
+                  matched: cleanupSummary.matchedCount,
+                  matchedSize: cleanupSummary.matchedText,
+                }))
             : null,
-          h('button', {
-            type: 'button',
-            className: 'mcloud-button mcloud-button-primary',
-            disabled: !writable || settingsBusy === 'drive',
-            onClick: () => void saveDrive(),
-          }, settingsBusy === 'drive' ? t('saving') : t('save'))))
+          cleanupConfirm && cleanupSummary && cleanupSummary.matchedCount > 0
+            ? h('div', { className: 'mcloud-confirm-row', role: 'alert' },
+              h('span', { className: 'mcloud-hint', style: { color: 'var(--dsw-alias-label-primary)' } },
+                fill(t('driveCleanupConfirm'), { count: cleanupSummary.matchedCount, size: cleanupSummary.matchedText })),
+              h('button', {
+                type: 'button',
+                className: 'mcloud-button',
+                disabled: settingsBusy === 'cleanup',
+                onClick: () => setCleanupConfirm(false),
+              }, t('driveCancel')),
+              h('button', {
+                type: 'button',
+                className: 'mcloud-button mcloud-button-danger',
+                disabled: settingsBusy === 'cleanup' || driveDraft.readOnly,
+                onClick: () => void runChatCleanup(),
+              }, t('driveTrashConfirm')))
+            : null))
       const selectedCount = modelDraft.filter((id) => models.some((model) => model.id === id)).length
       const modelSettings = h('section', { className: 'mcloud-panel mcloud-credits-settings', 'aria-label': t('modelsTitle') },
         h('div', { className: 'mcloud-models-head' },
@@ -1168,23 +1526,135 @@ window.__ModuleLoader__.load({
         h('button', { type: 'button', role: 'tab', 'aria-selected': activeTab === 'drive', className: `mcloud-tab${activeTab === 'drive' ? ' mcloud-tab-active' : ''}`, onClick: () => setActiveTab('drive') }, t('tabDrive')),
         h('button', { type: 'button', role: 'tab', 'aria-selected': activeTab === 'display', className: `mcloud-tab${activeTab === 'display' ? ' mcloud-tab-active' : ''}`, onClick: () => setActiveTab('display') }, t('tabDisplay')))
 
-      const accountPanel = h('div', { className: 'mcloud-panel mcloud-panel-stack' },
-        h('div', { className: 'mcloud-actions' }, browserButton),
-        feedback,
-        divider,
-        h('label', { className: 'mcloud-label', htmlFor: 'mcloud-token' }, t('tokenLabel')),
-        input,
-        help,
-        h('div', { className: 'mcloud-actions mcloud-actions-end' }, saveButton, clearButton),
-        h('p', { className: 'mcloud-hint' }, t('browserNote')))
+      const chatOptionsPanel = h('section', { className: 'mcloud-panel mcloud-credits-settings', 'aria-label': t('chatOptionsTitle') },
+        h('h3', { className: 'mcloud-credits-settings-title' }, t('chatOptionsTitle')),
+        h('div', { className: 'mcloud-display-list' },
+          h('label', { className: 'mcloud-display-row' },
+            h('input', {
+              type: 'checkbox',
+              checked: chatDraft.webSearchEnabled,
+              disabled: !writable || settingsBusy === 'chat',
+              onChange: (event) => setChatDraft((value) => ({ ...value, webSearchEnabled: event.target.checked })),
+            }),
+            h('span', { className: 'mcloud-display-text' },
+              h('span', { className: 'mcloud-display-label' }, t('webSearchLabel')),
+              h('span', { className: 'mcloud-display-desc' }, t('webSearchDesc'))))),
+        h('div', { className: 'mcloud-actions mcloud-actions-end' },
+          h('button', {
+            type: 'button',
+            className: 'mcloud-button mcloud-button-primary',
+            disabled: !writable || settingsBusy === 'chat',
+            onClick: () => void saveChatOptions({ webSearchEnabled: chatDraft.webSearchEnabled }),
+          }, settingsBusy === 'chat' ? t('saving') : t('save'))))
+
+      const poolAccounts = Array.isArray(statusData?.accounts) ? statusData.accounts : []
+      const moveAccountPriority = (index, delta) => {
+        const target = index + delta
+        if (target < 0 || target >= poolAccounts.length) return
+        const ids = poolAccounts.map((a) => a.id)
+        const [moved] = ids.splice(index, 1)
+        ids.splice(target, 0, moved)
+        void runPoolAction({ op: 'reorder', ids }, 'accountsUpdated')
+      }
+      const accountPoolPanel = h('section', { className: 'mcloud-panel mcloud-credits-settings', 'aria-label': t('accountsTitle') },
+        h('div', { className: 'mcloud-settings-heading' },
+          h('h3', { className: 'mcloud-credits-settings-title' }, t('accountsTitle')),
+          h('p', { className: 'mcloud-hint' }, t('accountsHint'))),
+        h('div', { className: 'mcloud-display-list' },
+          h('label', { className: 'mcloud-display-row' },
+            h('input', {
+              type: 'checkbox',
+              checked: chatDraft.autoFailover,
+              disabled: !writable || settingsBusy === 'accounts' || settingsBusy === 'chat',
+              onChange: (event) => {
+                const checked = event.target.checked
+                setChatDraft((value) => ({ ...value, autoFailover: checked }))
+                void runPoolAction({ op: 'set_failover', enabled: checked }, 'accountsUpdated')
+              },
+            }),
+            h('span', { className: 'mcloud-display-text' },
+              h('span', { className: 'mcloud-display-label' }, t('accountsFailover')),
+              h('span', { className: 'mcloud-display-desc' }, t('accountsFailoverDesc'))))),
+        poolAccounts.length > 0
+          ? h('div', { className: 'mcloud-pool-list' }, poolAccounts.map((acc, index) => h('div', { key: acc.id, className: 'mcloud-pool-row' },
+            h('div', { className: 'mcloud-pool-info' },
+              h('div', { className: 'mcloud-pool-head' },
+                h('span', { className: 'mcloud-model-name' }, acc.label || acc.masked || acc.id),
+                acc.isPrimary ? h('span', { className: 'mcloud-tag' }, t('accountsPrimaryBadge')) : null,
+                acc.isDriveDefault ? h('span', { className: 'mcloud-tag mcloud-tag-ok' }, t('accountsDriveDefault')) : null,
+                !acc.enabled ? h('span', { className: 'mcloud-tag' }, t('accountsDisabledBadge')) : null,
+                acc.expiry?.status === 'expired'
+                  ? h('span', { className: 'mcloud-tag mcloud-tag-err' }, t('expiryExpired'))
+                  : acc.expiry?.status === 'expiring'
+                    ? h('span', { className: 'mcloud-tag mcloud-tag-warn' }, fill(t('expiryExpiring'), { days: acc.expiry.remainingDays ?? 1 }))
+                    : acc.expiry?.remainingDays
+                      ? h('span', { className: 'mcloud-tag' }, fill(t('expiryOk'), { days: acc.expiry.remainingDays }))
+                      : null),
+              h('div', { className: 'mcloud-hint' },
+                [acc.masked && acc.masked !== acc.label ? acc.masked : '',
+                  acc.credits ? `${formatCreditAmount(acc.credits.balance)} ${t('unit')}` : (acc.creditsError || '')].filter(Boolean).join(' · '))),
+            h('div', { className: 'mcloud-pool-actions' },
+              poolAccounts.length > 1 ? h('button', { type: 'button', className: 'mcloud-button mcloud-button-sm', disabled: !writable || settingsBusy === 'accounts' || index === 0, onClick: () => moveAccountPriority(index, -1) }, t('accountsUp')) : null,
+              poolAccounts.length > 1 ? h('button', { type: 'button', className: 'mcloud-button mcloud-button-sm', disabled: !writable || settingsBusy === 'accounts' || index === poolAccounts.length - 1, onClick: () => moveAccountPriority(index, 1) }, t('accountsDown')) : null,
+              !acc.isDriveDefault ? h('button', { type: 'button', className: 'mcloud-button mcloud-button-sm', disabled: !writable || settingsBusy === 'accounts', onClick: () => void runPoolAction({ op: 'set_drive_default', id: acc.id }, 'accountsUpdated') }, t('accountsSetDriveDefault')) : null,
+              h('button', { type: 'button', className: 'mcloud-button mcloud-button-sm', disabled: !writable || settingsBusy === 'accounts', onClick: () => void runPoolAction({ op: 'update', id: acc.id, enabled: !acc.enabled }, 'accountsUpdated') }, acc.enabled ? t('accountsDisable') : t('accountsEnable')),
+              !acc.isPrimary ? h('button', { type: 'button', className: 'mcloud-button mcloud-button-sm mcloud-button-danger', disabled: !writable || settingsBusy === 'accounts', onClick: () => void runPoolAction({ op: 'remove', id: acc.id }, 'accountsRemoved') }, t('accountsRemove')) : null))))
+          : null,
+        h('div', { className: 'mcloud-pool-add' },
+          h('span', { className: 'mcloud-label' }, t('accountsAddTitle')),
+          h('div', { className: 'mcloud-pool-add-row' },
+            h('input', {
+              className: 'mcloud-input',
+              type: 'text',
+              value: newAccountLabel,
+              placeholder: t('accountsAddLabelPlaceholder'),
+              disabled: !writable || settingsBusy === 'accounts' || busy,
+              onChange: (event) => setNewAccountLabel(event.target.value),
+            }),
+            h('input', {
+              className: 'mcloud-input',
+              type: 'password',
+              value: newAccountToken,
+              placeholder: t('accountsAddTokenPlaceholder'),
+              spellCheck: false,
+              autoComplete: 'new-password',
+              disabled: !writable || settingsBusy === 'accounts' || busy,
+              onChange: (event) => setNewAccountToken(event.target.value),
+            })),
+          h('div', { className: 'mcloud-actions mcloud-actions-end' },
+            h('button', {
+              type: 'button',
+              className: 'mcloud-button',
+              disabled: busy || settingsBusy === 'accounts',
+              onClick: () => void signInWithBrowser({ mode: 'add', label: newAccountLabel.trim() }),
+            }, t('accountsAddBrowser')),
+            h('button', {
+              type: 'button',
+              className: 'mcloud-button mcloud-button-primary',
+              disabled: !writable || settingsBusy === 'accounts' || !newAccountToken.trim(),
+              onClick: () => void addBackupAccount(),
+            }, t('accountsAddBtn')))))
+
+      const accountPanel = h(React.Fragment, null,
+        h('div', { className: 'mcloud-panel mcloud-panel-stack' },
+          h('div', { className: 'mcloud-actions' }, browserButton),
+          feedback,
+          divider,
+          h('label', { className: 'mcloud-label', htmlFor: 'mcloud-token' }, t('tokenLabel')),
+          input,
+          help,
+          h('div', { className: 'mcloud-actions mcloud-actions-end' }, saveButton, clearButton),
+          h('p', { className: 'mcloud-hint' }, t('browserNote'))),
+        accountPoolPanel)
 
       return h('div', { className: 'mcloud-section' },
         heading,
         intro,
         statusLine,
+        expiryBanner,
         tabBar,
         activeTab === 'account' ? accountPanel : null,
-        activeTab === 'models' ? modelSettings : null,
+        activeTab === 'models' ? h(React.Fragment, null, modelSettings, chatOptionsPanel) : null,
         activeTab === 'drive' ? driveSettings : null,
         activeTab === 'display' ? displaySettings : null,
         settingsFeedback)
@@ -1298,7 +1768,17 @@ window.__ModuleLoader__.load({
 .mcloud-drive-banner{margin:0;padding:8px 12px;border-radius:8px;font-size:12px;line-height:18px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary)}
 .mcloud-drive-banner-ok{border-color:var(--dsw-alias-state-success-primary);color:var(--dsw-alias-state-success-primary)}
 .mcloud-drive-banner-err{border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary)}
-.mcloud-drive-table-wrap{flex:1;min-height:0;overflow:auto;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1)}
+.mcloud-drive-table-wrap{flex:1;min-height:0;overflow:auto;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1);transition:border-color .15s,background .15s}
+.mcloud-drive-table-wrap-drop{border-color:var(--dsw-alias-brand-primary);border-style:dashed;background:var(--dsw-alias-bg-layer-2)}
+.mcloud-drive-drop-banner{padding:8px 12px;font-size:12px;color:var(--dsw-alias-brand-primary);text-align:center;border-bottom:1px dashed var(--dsw-alias-brand-primary)}
+.mcloud-drive-batch-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 12px;border:1px solid var(--dsw-alias-brand-primary);border-radius:10px;background:var(--dsw-alias-bg-layer-2);font-size:12px}
+.mcloud-drive-preview-body{max-height:420px;overflow:auto;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-0,transparent);padding:10px}
+.mcloud-drive-preview-img{display:block;max-width:100%;max-height:390px;margin:0 auto;border-radius:6px;object-fit:contain}
+.mcloud-drive-preview-pre{margin:0;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;line-height:18px;color:var(--dsw-alias-label-primary)}
+.mcloud-drive-check-col{width:28px;text-align:center}
+.mcloud-drive-check-col input{margin:0;accent-color:var(--dsw-alias-brand-primary);cursor:pointer}
+.mcloud-drive-progress-track{height:5px;border-radius:999px;background:var(--dsw-alias-bg-layer-2);overflow:hidden;min-width:140px;flex:1}
+.mcloud-drive-progress-fill{height:100%;border-radius:999px;background:var(--dsw-alias-brand-primary);transition:width .15s ease}
 .mcloud-drive-table{width:100%;border-collapse:collapse;font-size:12px}
 .mcloud-drive-table th{position:sticky;top:0;z-index:1;padding:9px 12px;text-align:left;font-weight:500;color:var(--dsw-alias-label-tertiary);background:var(--dsw-alias-bg-layer-2);border-bottom:1px solid var(--dsw-alias-border-l2);white-space:nowrap}
 .mcloud-drive-table td{padding:9px 12px;border-bottom:1px solid var(--dsw-alias-border-l2);vertical-align:middle}
@@ -1331,6 +1811,10 @@ window.__ModuleLoader__.load({
       const quotaRequest = React.useRef(null)
       const uploadRequest = React.useRef(null)
 
+      // 多账号云盘切换状态
+      const [driveAccounts, setDriveAccounts] = React.useState([])
+      const [activeAccountId, setActiveAccountId] = React.useState('')
+
       // 文件浏览状态
       const [crumbs, setCrumbs] = React.useState([{ fileId: '/', name: '', path: '/' }])
       const [items, setItems] = React.useState([])
@@ -1341,6 +1825,10 @@ window.__ModuleLoader__.load({
       const [uploadProgress, setUploadProgress] = React.useState(null)
       const [uploadFailures, setUploadFailures] = React.useState([])
       const [trashTarget, setTrashTarget] = React.useState(null)
+      const [selectedIds, setSelectedIds] = React.useState([])
+      const [moveCopyState, setMoveCopyState] = React.useState(null)
+      const [previewState, setPreviewState] = React.useState(null)
+      const [dragOver, setDragOver] = React.useState(false)
       const operationBusy = actionBusy || !!uploadProgress
       const busy = viewBusy || operationBusy
       const fileInputRef = React.useRef(null)
@@ -1386,22 +1874,25 @@ window.__ModuleLoader__.load({
         setBanner({ kind: 'error', text: String(error?.message ?? error) })
       }, [])
 
-      const loadQuota = React.useCallback(async () => {
+      const loadQuota = React.useCallback(async (acctId = activeAccountId) => {
         quotaRequest.current?.abort()
         const req = new AbortController()
         quotaRequest.current = req
         try {
-          const res = await fetchDriveJson(DRIVE_QUOTA_ROUTE, { signal: req.signal })
+          const url = acctId ? `${DRIVE_QUOTA_ROUTE}?accountId=${encodeURIComponent(acctId)}` : DRIVE_QUOTA_ROUTE
+          const res = await fetchDriveJson(url, { signal: req.signal })
           if (req.signal.aborted || !mountedRef.current) return
           setSignedOut(false)
           setQuota(res.quota || null)
           setReadOnly(res.drive?.readOnly === true)
+          if (Array.isArray(res.accounts)) setDriveAccounts(res.accounts)
+          if (res.accountId && !acctId) setActiveAccountId(res.accountId)
         } catch (error) {
           if (!req.signal.aborted && error?.status === 401) {
             if (mountedRef.current) setSignedOut(true)
           }
         }
-      }, [])
+      }, [activeAccountId])
 
       // All visible lists share a single request owner. Even a response that
       // has already reached response.json() must not overwrite a newer view.
@@ -1425,11 +1916,12 @@ window.__ModuleLoader__.load({
         }
       }, [handleApiError])
 
-      const loadFolder = React.useCallback((folder, { cursor = '', append = false, sort = orderBy, trail } = {}) => {
+      const loadFolder = React.useCallback((folder, { cursor = '', append = false, sort = orderBy, trail, accountId = activeAccountId } = {}) => {
         const params = new URLSearchParams()
         if (folder?.fileId) params.set('fileId', folder.fileId)
         else params.set('path', folder?.path || '/')
         if (cursor) params.set('cursor', cursor)
+        if (accountId) params.set('accountId', accountId)
         params.set('orderBy', sort)
         params.set('orderDirection', sort === 'name' ? 'ASC' : 'DESC')
         return loadView(`${DRIVE_LIST_ROUTE}?${params}`, (res) => {
@@ -1446,14 +1938,20 @@ window.__ModuleLoader__.load({
             setRenameTarget(null)
             setShareTarget(null)
             setShareResult(null)
+            setMoveCopyState(null)
+            setPreviewState(null)
             setUploadFailures([])
           }
-          if (!append) setTrashTarget(null)
+          if (!append) {
+            setTrashTarget(null)
+            setSelectedIds([])
+          }
         }, append)
-      }, [orderBy, loadView])
+      }, [orderBy, activeAccountId, loadView])
 
-      const loadShares = React.useCallback((kind, start = 1) => {
+      const loadShares = React.useCallback((kind, start = 1, accountId = activeAccountId) => {
         const params = new URLSearchParams({ kind, start, end: start + SHARE_PAGE_SIZE - 1 })
+        if (accountId) params.set('accountId', accountId)
         const append = start > 1
         return loadView(`${DRIVE_SHARES_ROUTE}?${params}`, (res) => {
           const batch = Array.isArray(res.items) ? res.items : []
@@ -1463,23 +1961,43 @@ window.__ModuleLoader__.load({
           const more = res.count > 0 ? next <= res.count : batch.length === SHARE_PAGE_SIZE
           setShareNext(batch.length && more ? next : 0)
         }, append)
-      }, [loadView])
+      }, [activeAccountId, loadView])
 
-      const loadTrash = React.useCallback(({ cursor = '', append = false } = {}) => {
-        const url = cursor ? `${DRIVE_TRASH_ROUTE}?cursor=${encodeURIComponent(cursor)}` : DRIVE_TRASH_ROUTE
+      const loadTrash = React.useCallback(({ cursor = '', append = false, accountId = activeAccountId } = {}) => {
+        const params = new URLSearchParams()
+        if (cursor) params.set('cursor', cursor)
+        if (accountId) params.set('accountId', accountId)
+        const query = params.toString()
+        const url = query ? `${DRIVE_TRASH_ROUTE}?${query}` : DRIVE_TRASH_ROUTE
         return loadView(url, (res) => {
           const nextItems = Array.isArray(res.items) ? res.items : []
           setTrashItems((prev) => (append ? [...prev, ...nextItems] : nextItems))
           setTrashCursor(res.nextPageCursor || '')
         }, append)
-      }, [loadView])
+      }, [activeAccountId, loadView])
 
-      // Snapshot the initial loader: changing sort must not reload the root.
+      // Snapshot the initial loader: changing sort or activeAccountId must not re-fire initial mount.
       const initialFolderLoad = React.useRef(loadFolder)
+      const initialQuotaLoad = React.useRef(loadQuota)
       React.useEffect(() => {
-        void loadQuota()
+        void initialQuotaLoad.current('')
         void initialFolderLoad.current({ fileId: '/', name: '', path: '/' })
-      }, [loadQuota])
+      }, [])
+
+      const switchAccount = React.useCallback((nextId) => {
+        if (operationBusy || nextId === activeAccountId) return
+        setActiveAccountId(nextId)
+        setPreviewState(null)
+        setMoveCopyState(null)
+        setSelectedIds([])
+        setTrashTarget(null)
+        const root = { fileId: '/', name: '', path: '/' }
+        setCrumbs([root])
+        void loadQuota(nextId)
+        if (subTab === 'files') void loadFolder(root, { trail: [root], accountId: nextId })
+        else if (subTab === 'shares') void loadShares(shareKind, 1, nextId)
+        else void loadTrash({ accountId: nextId })
+      }, [operationBusy, activeAccountId, subTab, shareKind, loadQuota, loadFolder, loadShares, loadTrash])
 
       const switchTab = React.useCallback((next) => {
         if (operationBusy) return
@@ -1533,23 +2051,26 @@ window.__ModuleLoader__.load({
         }
         const params = new URLSearchParams({ q, path: currentFolder.path || '/' })
         if (currentFolder.fileId) params.set('fileId', currentFolder.fileId)
+        if (activeAccountId) params.set('accountId', activeAccountId)
         return loadView(`${DRIVE_SEARCH_ROUTE}?${params}`, (res) => {
           setItems(Array.isArray(res.matches) ? res.matches : [])
           setNextCursor('')
           setTrashTarget(null)
+          setSelectedIds([])
           setSearchState({ query: res.query || q, scannedDirs: res.scannedDirs || 0, partial: res.truncated === true })
         })
-      }, [operationBusy, searchInput, currentFolder, loadFolder, loadView])
+      }, [operationBusy, searchInput, currentFolder, activeAccountId, loadFolder, loadView])
 
       const runAction = React.useCallback(async (payload, onDone) => {
         if (busy || readOnly) return
         setActionBusy(true)
         setBanner(null)
         try {
+          const body = activeAccountId ? { ...payload, accountId: activeAccountId } : payload
           const res = await fetchDriveJson(DRIVE_ACTION_ROUTE, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(payload),
+            body: JSON.stringify(body),
           })
           if (!mountedRef.current) return
           if (typeof onDone === 'function' && await onDone(res) === false) return
@@ -1559,7 +2080,7 @@ window.__ModuleLoader__.load({
         } finally {
           if (mountedRef.current) setActionBusy(false)
         }
-      }, [busy, readOnly, handleApiError, t])
+      }, [busy, readOnly, activeAccountId, handleApiError, t])
 
       const copyWithFeedback = React.useCallback(async (text) => {
         const copied = await copyPlainText(text)
@@ -1576,7 +2097,9 @@ window.__ModuleLoader__.load({
         setActionBusy(true)
         setBanner(null)
         try {
-          const res = await fetchDriveJson(`${DRIVE_LINK_ROUTE}?fileId=${encodeURIComponent(item.fileId)}`)
+          const params = new URLSearchParams({ fileId: item.fileId })
+          if (activeAccountId) params.set('accountId', activeAccountId)
+          const res = await fetchDriveJson(`${DRIVE_LINK_ROUTE}?${params}`)
           if (!mountedRef.current) return
           if (copyOnly) {
             await copyWithFeedback(res.url)
@@ -1601,7 +2124,37 @@ window.__ModuleLoader__.load({
         } finally {
           if (mountedRef.current) setActionBusy(false)
         }
-      }, [handleApiError, copyWithFeedback])
+      }, [activeAccountId, handleApiError, copyWithFeedback])
+
+      const handlePreview = React.useCallback(async (item) => {
+        if (operationBusy || item.type === 'folder') return
+        setActionBusy(true)
+        setBanner(null)
+        setPreviewState({ loading: true, name: item.name, fileId: item.fileId, size: item.size })
+        try {
+          const params = new URLSearchParams({ fileId: item.fileId, name: item.name || '' })
+          if (activeAccountId) params.set('accountId', activeAccountId)
+          const res = await fetchDriveJson(`${DRIVE_PREVIEW_ROUTE}?${params}`)
+          if (!mountedRef.current) return
+          setPreviewState({ ...res, loading: false, item })
+        } catch (error) {
+          if (mountedRef.current) setPreviewState(null)
+          handleApiError(error)
+        } finally {
+          if (mountedRef.current) setActionBusy(false)
+        }
+      }, [operationBusy, activeAccountId, handleApiError])
+
+      const handleRefInChat = React.useCallback(async (item) => {
+        const parts = [`fileId=${item.fileId}`]
+        if (item.name) parts.push(`name=${String(item.name).replace(/[\r\n\]]+/g, '')}`)
+        const itemPath = item.path || (currentFolder.path === '/' ? `/${item.name}` : `${currentFolder.path}/${item.name}`)
+        if (itemPath) parts.push(`path=${String(itemPath).replace(/[\r\n\]]+/g, '')}`)
+        if (activeAccountId && activeAccountId !== 'primary') parts.push(`account=${activeAccountId}`)
+        const copied = await copyPlainText(`[mcloud-file:${parts.join(',')}]`)
+        if (!mountedRef.current) return
+        setBanner(copied ? { kind: 'ok', text: t('driveRefCopied') } : { kind: 'error', text: t('driveCopyFailed') })
+      }, [currentFolder.path, activeAccountId, t])
 
       const handleUploadFiles = React.useCallback(async (fileList) => {
         const list = Array.from(fileList || [])
@@ -1610,30 +2163,119 @@ window.__ModuleLoader__.load({
         uploadRequest.current = req
         const failures = []
         let uploaded = 0
+        let rapidCount = 0
         setBanner(null)
         setUploadFailures([])
         try {
           for (let i = 0; i < list.length; i += 1) {
             if (req.signal.aborted || !mountedRef.current) break
             const file = list[i]
-            setUploadProgress({ current: i + 1, total: list.length })
-            if (!file.size || file.size > MAX_BROWSER_UPLOAD_BYTES) {
-              failures.push({ name: file.name, reason: file.size ? t('driveUploadLarge') : t('driveUploadEmpty') })
+            setUploadProgress({ current: i + 1, total: list.length, name: file.name, percent: 0, chunked: false })
+            if (!file.size) {
+              failures.push({ name: file.name, reason: t('driveUploadEmpty') })
+              continue
+            }
+            if (file.size > MAX_CHUNKED_UPLOAD_BYTES) {
+              failures.push({ name: file.name, reason: t('driveUploadTooBigChunked') })
+              continue
+            }
+            const needsChunked = file.size > MAX_BROWSER_UPLOAD_BYTES
+            if (needsChunked && typeof file.slice !== 'function') {
+              failures.push({ name: file.name, reason: t('driveUploadLarge') })
               continue
             }
             try {
-              await fetchDriveJson(DRIVE_UPLOAD_ROUTE, {
-                method: 'POST',
-                signal: req.signal,
-                headers: {
+              let res
+              if (needsChunked) {
+                let uploadId = ''
+                try {
+                  const init = await fetchDriveJson(DRIVE_UPLOAD_INIT_ROUTE, {
+                    method: 'POST',
+                    signal: req.signal,
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({
+                      fileName: file.name,
+                      size: file.size,
+                      parentFileId: currentFolder.fileId || '/',
+                      remoteDir: currentFolder.path || '/',
+                      ...(activeAccountId ? { accountId: activeAccountId } : {}),
+                    }),
+                  })
+                  uploadId = init.uploadId
+                  const chunkSize = Math.min(PANEL_UPLOAD_CHUNK_BYTES, Number(init.chunkSize) || PANEL_UPLOAD_CHUNK_BYTES)
+                  let offset = 0
+                  let chunkIndex = 0
+                  while (offset < file.size) {
+                    if (req.signal.aborted) break
+                    const nextEnd = Math.min(file.size, offset + chunkSize)
+                    const piece = file.slice(offset, nextEnd)
+                    await fetchDriveJson(DRIVE_UPLOAD_CHUNK_ROUTE, {
+                      method: 'POST',
+                      signal: req.signal,
+                      headers: {
+                        'content-type': 'application/octet-stream',
+                        'x-mcloud-upload-id': uploadId,
+                        'x-mcloud-chunk-index': String(chunkIndex),
+                      },
+                      body: piece,
+                    })
+                    offset = nextEnd
+                    chunkIndex += 1
+                    if (mountedRef.current) {
+                      setUploadProgress({
+                        current: i + 1,
+                        total: list.length,
+                        name: file.name,
+                        percent: Math.min(99, Math.round((offset / file.size) * 100)),
+                        chunked: true,
+                      })
+                    }
+                  }
+                  if (req.signal.aborted) {
+                    if (uploadId) {
+                      void fetch(DRIVE_UPLOAD_ABORT_ROUTE, {
+                        method: 'POST',
+                        credentials: 'include',
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({ uploadId }),
+                      }).catch(() => {})
+                    }
+                    break
+                  }
+                  res = await fetchDriveJson(DRIVE_UPLOAD_FINISH_ROUTE, {
+                    method: 'POST',
+                    signal: req.signal,
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ uploadId }),
+                  })
+                } catch (chunkErr) {
+                  if (uploadId) {
+                    void fetch(DRIVE_UPLOAD_ABORT_ROUTE, {
+                      method: 'POST',
+                      credentials: 'include',
+                      headers: { 'content-type': 'application/json' },
+                      body: JSON.stringify({ uploadId }),
+                    }).catch(() => {})
+                  }
+                  throw chunkErr
+                }
+              } else {
+                const headers = {
                   'content-type': 'application/octet-stream',
                   'x-mcloud-filename': encodeURIComponent(file.name),
                   'x-mcloud-parent-id': encodeURIComponent(currentFolder.fileId || '/'),
                   'x-mcloud-remote-dir': encodeURIComponent(currentFolder.path || '/'),
-                },
-                body: file,
-              })
+                }
+                if (activeAccountId) headers['x-mcloud-account-id'] = encodeURIComponent(activeAccountId)
+                res = await fetchDriveJson(DRIVE_UPLOAD_ROUTE, {
+                  method: 'POST',
+                  signal: req.signal,
+                  headers,
+                  body: file,
+                })
+              }
               uploaded += 1
+              if (res?.rapid) rapidCount += 1
             } catch (error) {
               if (req.signal.aborted) break
               if (error.status === 401 || error.code === 'DRIVE_READ_ONLY') throw error
@@ -1648,9 +2290,10 @@ window.__ModuleLoader__.load({
           if (!mountedRef.current) return
           setUploadFailures(failures)
           const summary = fill(t('driveUploadSummary'), { ok: uploaded, failed: failures.length })
+          const rapidNote = rapidCount > 0 ? fill(t('driveUploadRapid'), { count: rapidCount }) : ''
           setBanner((prev) => ({
             kind: failures.length || req.signal.aborted || prev?.kind === 'error' ? 'error' : 'ok',
-            text: [summary, req.signal.aborted && t('driveUploadStopped'), prev?.text].filter(Boolean).join(' '),
+            text: [summary, rapidNote, req.signal.aborted && t('driveUploadStopped'), prev?.text].filter(Boolean).join(' '),
           }))
         } catch (error) {
           handleApiError(error)
@@ -1659,7 +2302,7 @@ window.__ModuleLoader__.load({
           if (mountedRef.current) setUploadProgress(null)
           if (fileInputRef.current) fileInputRef.current.value = ''
         }
-      }, [busy, readOnly, currentFolder, loadFolder, loadQuota, handleApiError, t])
+      }, [busy, readOnly, currentFolder, activeAccountId, loadFolder, loadQuota, handleApiError, t])
 
       const handleCreateFolder = React.useCallback(async () => {
         const name = mkdirName.trim()
@@ -1683,20 +2326,61 @@ window.__ModuleLoader__.load({
 
       const handleShareSubmit = React.useCallback(async () => {
         if (!shareTarget) return
+        const targets = Array.isArray(shareTarget.items) ? shareTarget.items : [shareTarget]
+        const fileIds = targets.filter((entry) => entry.type !== 'folder').map((entry) => entry.fileId)
+        const folderIds = targets.filter((entry) => entry.type === 'folder').map((entry) => entry.fileId)
         const payload = {
           op: 'share_create',
           name: shareName.trim() || shareTarget.name,
           encrypted: shareEncrypt,
           expiresDays: Number(shareExpiry) || 0,
-          ...(shareTarget.type === 'folder'
-            ? { folderIds: [shareTarget.fileId] }
-            : { fileIds: [shareTarget.fileId] }),
+          ...(fileIds.length ? { fileIds } : {}),
+          ...(folderIds.length ? { folderIds } : {}),
         }
         await runAction(payload, (res) => {
           setShareResult(res)
           setShareTarget(null)
+          setSelectedIds([])
         })
       }, [shareTarget, shareName, shareEncrypt, shareExpiry, runAction])
+
+      const handleMoveCopySubmit = React.useCallback(async () => {
+        if (!moveCopyState) return
+        const destPath = String(moveCopyState.destPath || '').trim() || '/'
+        await runAction({
+          op: moveCopyState.op,
+          fileIds: moveCopyState.fileIds,
+          toParentPath: destPath,
+        }, () => {
+          setMoveCopyState(null)
+          setSelectedIds([])
+          void loadQuota()
+          return loadFolder(currentFolder)
+        })
+      }, [moveCopyState, runAction, loadQuota, loadFolder, currentFolder])
+
+      const toggleSelectItem = (fileId) => {
+        setSelectedIds((prev) => (prev.includes(fileId) ? prev.filter((id) => id !== fileId) : [...prev, fileId]))
+      }
+      const toggleSelectAll = () => {
+        if (!items.length) return
+        setSelectedIds((prev) => (prev.length === items.length ? [] : items.map((item) => item.fileId)))
+      }
+      const openMoveCopy = (op, targetItems) => {
+        const ids = targetItems.map((entry) => entry.fileId).filter(Boolean)
+        if (!ids.length) return
+        setMoveCopyState({ op, fileIds: ids, destPath: currentFolder.path || '/' })
+      }
+
+      const accountSwitcher = driveAccounts.length > 1
+        ? h('select', {
+          className: 'mcloud-drive-select',
+          'aria-label': t('driveAccountSwitch'),
+          value: activeAccountId || driveAccounts[0]?.id || '',
+          disabled: operationBusy,
+          onChange: (event) => switchAccount(event.target.value),
+        }, driveAccounts.map((acc) => h('option', { key: acc.id, value: acc.id }, acc.label || acc.masked || acc.id)))
+        : null
 
       const quotaCard = quota
         ? h('div', { className: 'mcloud-drive-quota' },
@@ -1711,7 +2395,8 @@ window.__ModuleLoader__.load({
           h('div', { className: 'mcloud-drive-title-row' },
             h(NavIcon, { size: 20, active: true }),
             h('h1', { className: 'mcloud-drive-title' }, t('drivePanelTitle')),
-            readOnly ? h('span', { className: 'mcloud-drive-badge mcloud-drive-badge-warn' }, t('driveReadOnlyBadge')) : null),
+            readOnly ? h('span', { className: 'mcloud-drive-badge mcloud-drive-badge-warn' }, t('driveReadOnlyBadge')) : null,
+            accountSwitcher),
           h('p', { className: 'mcloud-drive-subtitle' }, t('drivePanelSubtitle'))),
         quotaCard)
 
@@ -1744,7 +2429,11 @@ window.__ModuleLoader__.load({
                 className: 'mcloud-drive-btn mcloud-drive-btn-primary',
                 disabled: busy || readOnly,
                 onClick: () => fileInputRef.current?.click(),
-              }, uploadProgress ? fill(t('driveUploading'), uploadProgress) : t('driveUpload')),
+              }, uploadProgress
+                ? (uploadProgress.chunked
+                  ? fill(t('driveUploadChunking'), { name: uploadProgress.name, percent: uploadProgress.percent })
+                  : fill(t('driveUploading'), uploadProgress))
+                : t('driveUpload')),
               uploadProgress ? h('button', {
                 type: 'button', className: 'mcloud-drive-btn', disabled: viewBusy,
                 onClick: () => uploadRequest.current?.abort(),
@@ -1791,16 +2480,101 @@ window.__ModuleLoader__.load({
       const trashConfirm = subTab === 'files' && trashTarget
         ? h('div', { className: 'mcloud-drive-inline-card', role: 'alert' },
           h('div', { className: 'mcloud-drive-inline-row' },
-            h('span', { className: 'mcloud-drive-inline-title' }, fill(t('driveTrashQuestion'), { name: trashTarget.name })),
+            h('span', { className: 'mcloud-drive-inline-title' },
+              Array.isArray(trashTarget.fileIds)
+                ? fill(t('driveTrashBatchQuestion'), { count: trashTarget.fileIds.length })
+                : fill(t('driveTrashQuestion'), { name: trashTarget.name })),
             h('button', { type: 'button', className: 'mcloud-drive-btn', disabled: busy, onClick: () => setTrashTarget(null) }, t('driveCancel')),
             h('button', {
               type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-danger', disabled: busy || readOnly,
-              onClick: () => void runAction({ op: 'trash', fileIds: [trashTarget.fileId] }, () => {
+              onClick: () => void runAction({
+                op: 'trash',
+                fileIds: Array.isArray(trashTarget.fileIds) ? trashTarget.fileIds : [trashTarget.fileId],
+              }, () => {
                 setTrashTarget(null)
+                setSelectedIds([])
                 void loadQuota()
                 return loadFolder(currentFolder)
               }),
             }, t('driveTrashConfirm'))))
+        : null
+
+      const selectedItems = items.filter((entry) => selectedIds.includes(entry.fileId))
+      const batchBar = subTab === 'files' && selectedItems.length > 0
+        ? h('div', { className: 'mcloud-drive-batch-bar' },
+          h('span', { className: 'mcloud-drive-inline-title' }, fill(t('driveBatchSelected'), { count: selectedItems.length })),
+          h('div', { className: 'mcloud-drive-row-actions' },
+            h('button', { type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-sm', disabled: busy || readOnly, onClick: () => openMoveCopy('move', selectedItems) }, t('driveActMove')),
+            h('button', { type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-sm', disabled: busy || readOnly, onClick: () => openMoveCopy('copy', selectedItems) }, t('driveActCopyTo')),
+            h('button', {
+              type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-sm', disabled: busy || readOnly,
+              onClick: () => {
+                setShareTarget({ name: selectedItems[0].name, items: selectedItems })
+                setShareName(selectedItems.length === 1 ? selectedItems[0].name : `${selectedItems[0].name} 等 ${selectedItems.length} 项`)
+                setShareExpiry(7)
+                setShareEncrypt(true)
+                setShareResult(null)
+              },
+            }, t('driveBatchShare')),
+            h('button', {
+              type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-sm mcloud-drive-btn-danger', disabled: busy || readOnly,
+              onClick: () => setTrashTarget({ fileIds: selectedItems.map((entry) => entry.fileId) }),
+            }, t('driveBatchTrash')),
+            h('button', { type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-sm', onClick: () => setSelectedIds([]) }, t('driveBatchClear'))))
+        : null
+
+      const quickFolders = items.filter((entry) => entry.type === 'folder').slice(0, 6)
+      const parentFolderPath = crumbs.length > 1 ? (crumbs[crumbs.length - 2]?.path || '/') : ''
+      const moveCopyCard = subTab === 'files' && moveCopyState
+        ? h('div', { className: 'mcloud-drive-inline-card' },
+          h('p', { className: 'mcloud-drive-inline-title' },
+            fill(moveCopyState.op === 'copy' ? t('driveCopyTitle') : t('driveMoveTitle'), { count: moveCopyState.fileIds.length })),
+          h('div', { className: 'mcloud-drive-inline-row' },
+            h('input', {
+              className: 'mcloud-drive-input',
+              type: 'text',
+              value: moveCopyState.destPath,
+              placeholder: t('driveDestPlaceholder'),
+              onChange: (event) => setMoveCopyState((prev) => ({ ...prev, destPath: event.target.value })),
+              onKeyDown: (event) => { if (event.key === 'Enter') void handleMoveCopySubmit() },
+            }),
+            h('button', {
+              type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-primary', disabled: busy || readOnly,
+              onClick: () => void handleMoveCopySubmit(),
+            }, moveCopyState.op === 'copy' ? t('driveCopyConfirm') : t('driveMoveConfirm')),
+            h('button', { type: 'button', className: 'mcloud-drive-btn', onClick: () => setMoveCopyState(null) }, t('driveCancel'))),
+          h('div', { className: 'mcloud-drive-row-actions' },
+            h('button', { type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-sm', onClick: () => setMoveCopyState((prev) => ({ ...prev, destPath: '/' })) }, t('driveDestRoot')),
+            parentFolderPath ? h('button', { type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-sm', onClick: () => setMoveCopyState((prev) => ({ ...prev, destPath: parentFolderPath })) }, t('driveDestParent')) : null,
+            quickFolders.map((folderItem) => {
+              const fp = folderItem.path || (currentFolder.path === '/' ? `/${folderItem.name}` : `${currentFolder.path}/${folderItem.name}`)
+              return h('button', { key: folderItem.fileId, type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-sm', onClick: () => setMoveCopyState((prev) => ({ ...prev, destPath: fp })) }, `📁 ${folderItem.name}`)
+            })))
+        : null
+
+      const previewCard = subTab === 'files' && previewState
+        ? h('div', { className: 'mcloud-drive-inline-card' },
+          h('div', { className: 'mcloud-drive-bar' },
+            h('span', { className: 'mcloud-drive-inline-title' }, fill(t('drivePreviewTitle'), { name: previewState.name || '' })),
+            h('div', { className: 'mcloud-drive-row-actions' },
+              previewState.kind === 'text' && previewState.text
+                ? h('button', { type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-sm', onClick: () => void copyWithFeedback(previewState.text) }, t('driveActCopy'))
+                : null,
+              previewState.item
+                ? h('button', { type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-sm', disabled: busy, onClick: () => void handleDownload(previewState.item, false) }, t('driveActDownload'))
+                : null,
+              h('button', { type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-sm', onClick: () => setPreviewState(null) }, t('drivePreviewClose')))),
+          previewState.loading
+            ? h('p', { className: 'mcloud-drive-banner' }, t('drivePreviewLoading'))
+            : previewState.kind === 'image' && previewState.rawUrl
+              ? h('div', { className: 'mcloud-drive-preview-body' },
+                h('img', { className: 'mcloud-drive-preview-img', src: previewState.rawUrl, alt: previewState.name || '' }))
+              : previewState.kind === 'text'
+                ? h(React.Fragment, null,
+                  previewState.truncated ? h('p', { className: 'mcloud-drive-banner' }, t('drivePreviewTruncated')) : null,
+                  h('div', { className: 'mcloud-drive-preview-body' },
+                    h('pre', { className: 'mcloud-drive-preview-pre' }, previewState.text || '')))
+                : h('p', { className: 'mcloud-drive-banner' }, previewState.message || ''))
         : null
 
       const filesToolbar = subTab === 'files'
@@ -1904,31 +2678,71 @@ window.__ModuleLoader__.load({
 
       let tableBody = null
       if (subTab === 'files') {
-        tableBody = h('div', { className: 'mcloud-drive-table-wrap' },
-          searchState
-            ? h('p', { className: 'mcloud-drive-banner', style: { border: 'none', borderBottom: '1px solid var(--dsw-alias-border-l2)', borderRadius: 0 } },
-              fill(t('driveSearchSummary'), { query: searchState.query, count: items.length, dirs: searchState.scannedDirs }),
-              searchState.partial ? ` · ${t('driveSearchPartial')}` : null)
-            : null,
-          busy && items.length === 0
-            ? h('div', { className: 'mcloud-drive-empty' }, t('driveLoadingList'))
-            : items.length === 0
-              ? h('div', { className: 'mcloud-drive-empty' }, searchState?.partial ? t('driveSearchPartial') : searchState ? t('driveEmptySearch') : t('driveEmptyFolder'))
-              : h('table', { className: 'mcloud-drive-table' },
-                h('thead', null,
-                  h('tr', null,
-                    h('th', null, t('driveColName')),
-                    h('th', null, t('driveColSize')),
-                    h('th', null, t('driveColUpdated')),
-                    h('th', null, t('driveColActions')))),
-                h('tbody', null, items.map((item) => h('tr', { key: item.fileId },
+        const onDragOver = (event) => {
+          event.preventDefault?.()
+          if (!readOnly && !busy) setDragOver(true)
+        }
+        const onDragLeave = () => setDragOver(false)
+        const onDrop = (event) => {
+          event.preventDefault?.()
+          setDragOver(false)
+          if (readOnly || busy) return
+          const dropped = event.dataTransfer?.files
+          if (dropped && dropped.length) void handleUploadFiles(dropped)
+        }
+        tableBody = h('div', {
+          className: `mcloud-drive-table-wrap${dragOver ? ' mcloud-drive-table-wrap-drop' : ''}`,
+          onDragOver,
+          onDragLeave,
+          onDrop,
+        },
+        dragOver ? h('div', { className: 'mcloud-drive-drop-banner' }, t('driveDropHint')) : null,
+        uploadProgress && uploadProgress.chunked
+          ? h('div', { className: 'mcloud-drive-inline-row', style: { padding: '8px 12px', borderBottom: '1px solid var(--dsw-alias-border-l2)' } },
+            h('span', { className: 'mcloud-hint' }, fill(t('driveUploadChunking'), { name: uploadProgress.name, percent: uploadProgress.percent })),
+            h('div', { className: 'mcloud-drive-progress-track' },
+              h('div', { className: 'mcloud-drive-progress-fill', style: { width: `${uploadProgress.percent}%` } })))
+          : null,
+        searchState
+          ? h('p', { className: 'mcloud-drive-banner', style: { border: 'none', borderBottom: '1px solid var(--dsw-alias-border-l2)', borderRadius: 0 } },
+            fill(t('driveSearchSummary'), { query: searchState.query, count: items.length, dirs: searchState.scannedDirs }),
+            searchState.partial ? ` · ${t('driveSearchPartial')}` : null)
+          : null,
+        busy && items.length === 0
+          ? h('div', { className: 'mcloud-drive-empty' }, t('driveLoadingList'))
+          : items.length === 0
+            ? h('div', { className: 'mcloud-drive-empty' }, searchState?.partial ? t('driveSearchPartial') : searchState ? t('driveEmptySearch') : t('driveEmptyFolder'))
+            : h('table', { className: 'mcloud-drive-table' },
+              h('thead', null,
+                h('tr', null,
+                  h('th', { className: 'mcloud-drive-check-col' },
+                    h('input', {
+                      type: 'checkbox',
+                      checked: items.length > 0 && selectedIds.length === items.length,
+                      onChange: toggleSelectAll,
+                    })),
+                  h('th', null, t('driveColName')),
+                  h('th', null, t('driveColSize')),
+                  h('th', null, t('driveColUpdated')),
+                  h('th', null, t('driveColActions')))),
+              h('tbody', null, items.map((item) => {
+                const canPreview = item.type !== 'folder' && PREVIEW_EXT_RE.test(item.name || '')
+                return h('tr', { key: item.fileId },
+                  h('td', { className: 'mcloud-drive-check-col' },
+                    h('input', {
+                      type: 'checkbox',
+                      checked: selectedIds.includes(item.fileId),
+                      onChange: () => toggleSelectItem(item.fileId),
+                    })),
                   h('td', null,
                     h('div', { className: 'mcloud-drive-name-cell' },
                       h('span', { 'aria-hidden': true }, item.type === 'folder' ? '📁' : '📄'),
                       h('div', { style: { minWidth: 0, flex: 1 } },
                         item.type === 'folder'
                           ? h('button', { type: 'button', className: 'mcloud-drive-name-btn', onClick: () => openFolder(item) }, item.name)
-                          : h('span', { className: 'mcloud-drive-name-text', title: item.name }, item.name),
+                          : canPreview
+                            ? h('button', { type: 'button', className: 'mcloud-drive-name-btn', title: item.name, onClick: () => void handlePreview(item) }, item.name)
+                            : h('span', { className: 'mcloud-drive-name-text', title: item.name }, item.name),
                         searchState && item.path ? h('span', { className: 'mcloud-drive-path-sub' }, item.path) : null))),
                   h('td', null, item.type === 'folder' ? '—' : formatDriveSize(item.size)),
                   h('td', null, formatShortTime(item.updatedAt || item.createdAt)),
@@ -1937,8 +2751,16 @@ window.__ModuleLoader__.load({
                       item.type === 'folder'
                         ? h('button', { type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-sm', onClick: () => openFolder(item) }, t('driveActOpen'))
                         : h(React.Fragment, null,
+                          canPreview ? h('button', { type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-sm', disabled: busy, onClick: () => void handlePreview(item) }, t('driveActPreview')) : null,
+                          h('button', { type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-sm', disabled: busy, onClick: () => void handleRefInChat(item) }, t('driveActRefChat')),
                           h('button', { type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-sm', disabled: busy, onClick: () => void handleDownload(item, false) }, t('driveActDownload')),
                           h('button', { type: 'button', className: 'mcloud-drive-btn mcloud-drive-btn-sm', disabled: busy, onClick: () => void handleDownload(item, true) }, t('driveActCopyLink'))),
+                      h('button', {
+                        type: 'button',
+                        className: 'mcloud-drive-btn mcloud-drive-btn-sm',
+                        disabled: busy || readOnly,
+                        onClick: () => openMoveCopy('move', [item]),
+                      }, t('driveActMove')),
                       h('button', {
                         type: 'button',
                         className: 'mcloud-drive-btn mcloud-drive-btn-sm',
@@ -1956,11 +2778,12 @@ window.__ModuleLoader__.load({
                         className: 'mcloud-drive-btn mcloud-drive-btn-sm mcloud-drive-btn-danger',
                         disabled: busy || readOnly,
                         onClick: () => setTrashTarget(item),
-                      }, t('driveActTrash')))))))),
-          nextCursor
-            ? h('div', { className: 'mcloud-drive-footer' },
-              h('button', { type: 'button', className: 'mcloud-drive-btn', disabled: busy, onClick: () => void loadFolder(currentFolder, { cursor: nextCursor, append: true }) }, t('driveLoadMore')))
-            : null)
+                      }, t('driveActTrash')))))
+              }))),
+        nextCursor
+          ? h('div', { className: 'mcloud-drive-footer' },
+            h('button', { type: 'button', className: 'mcloud-drive-btn', disabled: busy, onClick: () => void loadFolder(currentFolder, { cursor: nextCursor, append: true }) }, t('driveLoadMore')))
+          : null)
       } else if (subTab === 'shares') {
         tableBody = h('div', { className: 'mcloud-drive-table-wrap' },
           busy && shares.length === 0
@@ -2041,6 +2864,9 @@ window.__ModuleLoader__.load({
         header,
         navBar,
         filesToolbar,
+        batchBar,
+        moveCopyCard,
+        previewCard,
         mkdirCard,
         renameCard,
         shareFormCard,
@@ -2134,6 +2960,24 @@ window.__ModuleLoader__.load({
 .mcloud-model-ratio{box-sizing:border-box;flex:none;min-width:44px;padding:0 6px;border-radius:6px;background:var(--dsw-alias-bg-layer-2);font-size:11px;line-height:20px;text-align:center;color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums}
 .mcloud-models-empty{display:flex;flex-direction:column;align-items:center;gap:8px;padding:32px 16px;border:1px dashed var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-2);text-align:center}
 .mcloud-models-empty-icon{font-size:24px;line-height:24px;color:var(--dsw-alias-label-dimmed)}
+.mcloud-warn-banner{margin:4px 0 0;padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-state-warning-primary,#d97706);background:var(--dsw-alias-bg-layer-1);font-size:12px;line-height:18px;color:var(--dsw-alias-state-warning-primary,#d97706)}
+.mcloud-field-stack{display:flex;flex-direction:column;gap:6px}
+.mcloud-textarea{box-sizing:border-box;width:100%;padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:18px;resize:vertical;outline:none}
+.mcloud-textarea:focus{border-color:var(--dsw-alias-brand-primary)}
+.mcloud-select{box-sizing:border-box;height:32px;padding:0 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px}
+.mcloud-button-sm{height:24px;padding:0 9px;border-radius:12px;font-size:11px}
+.mcloud-button-danger{color:var(--dsw-alias-state-error-primary)}
+.mcloud-confirm-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--dsw-alias-state-error-primary);border-radius:8px}
+.mcloud-pool-list{display:flex;flex-direction:column;gap:8px}
+.mcloud-pool-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-1)}
+.mcloud-pool-info{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
+.mcloud-pool-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.mcloud-pool-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.mcloud-pool-add{display:flex;flex-direction:column;gap:8px;padding-top:10px;border-top:1px solid var(--dsw-alias-border-l2)}
+.mcloud-pool-add-row{display:grid;grid-template-columns:minmax(140px,1fr) minmax(220px,2fr);gap:8px}
+.mcloud-tag-ok{border-color:var(--dsw-alias-state-success-primary);color:var(--dsw-alias-state-success-primary)}
+.mcloud-tag-warn{border-color:var(--dsw-alias-state-warning-primary,#d97706);color:var(--dsw-alias-state-warning-primary,#d97706)}
+.mcloud-tag-err{border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary)}
 `
 
     /**
@@ -2173,7 +3017,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'remote', 'remote:credentials'],
+      inject: ['slots', 'locale', 'remote', 'remote.credentials'],
       apply(ctx) {
         // Registering the copy is what makes `t()` resolve real text: without
         // it the locale service returns the key itself and the card renders

@@ -94,12 +94,42 @@ export function normalizeCredential(rawInput) {
   }
 }
 
+/** Default threshold (days) before expiry to surface a gentle warning. */
+export const EXPIRY_WARN_DAYS = 3
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
 /** Whether a normalised credential's own expiry stamp has already passed. */
-export function isExpired(credential) {
+export function isExpired(credential, now = Date.now()) {
   const expiresAt = credential?.expiresAt
   if (!expiresAt) return false
   const expiryTime = Date.parse(expiresAt)
-  return Number.isFinite(expiryTime) ? expiryTime <= Date.now() : false
+  return Number.isFinite(expiryTime) ? expiryTime <= now : false
+}
+
+/**
+ * Inspect a normalised credential's expiry state for UI badges and `/mcloud`.
+ *
+ * @param credential normalised credential object (or `{ expiresAt }`).
+ * @param options optional `warnDays` and `now` timestamp for deterministic tests.
+ * @returns `{ expiresAt, remainingMs, remainingDays, status }`.
+ */
+export function tokenExpiryInfo(credential, { warnDays = EXPIRY_WARN_DAYS, now = Date.now() } = {}) {
+  const expiresAt = credential?.expiresAt ?? null
+  if (!expiresAt) {
+    return { expiresAt: null, remainingMs: null, remainingDays: null, status: 'unknown' }
+  }
+  const expiryTime = Date.parse(expiresAt)
+  if (!Number.isFinite(expiryTime)) {
+    return { expiresAt: null, remainingMs: null, remainingDays: null, status: 'unknown' }
+  }
+  const remainingMs = expiryTime - now
+  if (remainingMs <= 0) {
+    return { expiresAt, remainingMs: 0, remainingDays: 0, status: 'expired' }
+  }
+  const remainingDays = Math.max(1, Math.ceil(remainingMs / DAY_MS))
+  const status = remainingMs <= Math.max(1, Number(warnDays) || EXPIRY_WARN_DAYS) * DAY_MS ? 'expiring' : 'ok'
+  return { expiresAt, remainingMs, remainingDays, status }
 }
 
 /** Mask a bound phone number for display. */

@@ -18,6 +18,7 @@
 
 import { createHash } from 'node:crypto'
 
+import { resolveCloudPath } from './drive.js'
 import { ENDPOINTS, postJson } from './wire.js'
 
 /** Folder the cloud disk app itself uses for chat attachments. */
@@ -25,6 +26,48 @@ export const CHAT_FOLDER = '/AI空间/AI助手/对话文件'
 
 /** `attachmentTypeList` discriminants: 3 for an image, 5 for a document. */
 export const ATTACHMENT_KIND = Object.freeze({ image: 3, document: 5 })
+
+const IMAGE_EXT_PATTERN = /\.(png|jpe?g|webp|gif|bmp)$/i
+const CLOUD_FILE_REF_PATTERN = /\[mcloud-file:([^\]]+)\]/g
+
+/** 构造一段可粘贴到灵犀对话里的云盘文件直引标记（零下载、零重复上传）。 */
+export function formatCloudFileRef({ fileId = '', name = '', path = '', accountId = '' } = {}) {
+  const parts = []
+  const clean = (v) => String(v ?? '').replace(/[\r\n\]]+/g, '').trim()
+  if (clean(fileId)) parts.push(`fileId=${clean(fileId)}`)
+  if (clean(name)) parts.push(`name=${clean(name)}`)
+  if (clean(path)) parts.push(`path=${clean(path)}`)
+  if (clean(accountId)) parts.push(`account=${clean(accountId)}`)
+  return parts.length ? `[mcloud-file:${parts.join(',')}]` : ''
+}
+
+/** 从当前轮文本块中提取 `[mcloud-file:...]` 云盘文件直引标记。 */
+export function extractCloudFileRefs(content) {
+  const refs = []
+  for (const block of Array.isArray(content) ? content : []) {
+    if (block?.type !== 'text' || typeof block.text !== 'string') continue
+    CLOUD_FILE_REF_PATTERN.lastIndex = 0
+    let match
+    while ((match = CLOUD_FILE_REF_PATTERN.exec(block.text)) !== null) {
+      const body = match[1].trim()
+      if (!body) continue
+      const entry = { fileId: '', name: '', path: '', accountId: '' }
+      for (const token of body.split(',')) {
+        const eq = token.indexOf('=')
+        if (eq <= 0) continue
+        const key = token.slice(0, eq).trim()
+        const val = token.slice(eq + 1).trim()
+        if (!val) continue
+        if (key === 'fileId') entry.fileId = val
+        else if (key === 'name') entry.name = val
+        else if (key === 'path') entry.path = val
+        else if (key === 'account') entry.accountId = val
+      }
+      if (entry.fileId || entry.path) refs.push(entry)
+    }
+  }
+  return refs
+}
 
 const uploadCache = new Map()
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000
@@ -159,14 +202,15 @@ export async function collectAttachment({ authorization, content, signal, fetchI
   const fileList = []
   const kinds = new Set()
   const seen = new Set()
-  const add = (fileId, name) => {
-    if (seen.has(fileId)) return
+  const add = (fileId, name, isImage = false) => {
+    if (!fileId || seen.has(fileId)) return
     seen.add(fileId)
-    fileList.push({ fileId, name })
+    fileList.push({ fileId, name: name || fileId })
+    kinds.add(isImage ? ATTACHMENT_KIND.image : ATTACHMENT_KIND.document)
   }
 
   for (const block of Array.isArray(content) ? content : []) {
-    if (block?.type === 'image' && block.attachment) {
+    if (block?.type === 'image' && block.attachment && typeof readImage === 'function') {
       const image = await readImage(block.attachment, signal)
       const mediaType = image.mediaType || block.attachment.mediaType || 'image/png'
       const uploaded = await uploadToCloud({
@@ -176,8 +220,7 @@ export async function collectAttachment({ authorization, content, signal, fetchI
         signal,
         fetchImpl,
       })
-      add(uploaded.fileId, uploaded.name)
-      kinds.add(ATTACHMENT_KIND.image)
+      add(uploaded.fileId, uploaded.name, true)
       continue
     }
     if (block?.type === 'file' && block.attachment) {
@@ -190,8 +233,24 @@ export async function collectAttachment({ authorization, content, signal, fetchI
         signal,
         fetchImpl,
       })
-      add(uploaded.fileId, uploaded.name)
-      kinds.add(ATTACHMENT_KIND.document)
+      add(uploaded.fileId, uploaded.name, false)
+    }
+  }
+
+  // 直接复用个人云盘中已存在的文件（无需下载再重复上传）。
+  const cloudRefs = extractCloudFileRefs(content)
+  for (const ref of cloudRefs) {
+    let fileId = ref.fileId
+    let name = ref.name
+    if (!fileId && ref.path) {
+      const node = await resolveCloudPath({ authorization, path: ref.path, signal, fetchImpl })
+      if (node.type === 'folder') throw new Error(`云盘引用「${node.path}」是文件夹，无法直接作为对话附件`)
+      fileId = node.fileId
+      name = name || node.name
+    }
+    if (fileId) {
+      const displayName = name || ref.path?.split('/').pop() || fileId
+      add(fileId, displayName, IMAGE_EXT_PATTERN.test(displayName))
     }
   }
 

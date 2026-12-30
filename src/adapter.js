@@ -24,10 +24,11 @@
 import { LlmAdapter, LlmError, ToolCallId, attributionHeaders } from '@deepseek-ai/dsh-llm'
 
 import { accountModels, ensureActiveModel, ensureUserId, fallbackModels, observeActiveModel, resolveModelCode, runAccountExclusive } from './account.js'
+import { authorizationFingerprint, isFailoverError } from './pool.js'
 import { estimateTokens, OVER_LIMIT_CODE, parseFrame, readSse } from './protocol.js'
 import { buildContinuationText, buildDialogueText, buildHistoryText, buildPromptText, currentTurnStartIndex, isContinuationTurn } from './prompt.js'
 import { createMarkerSplitter, extractToolCalls, looksLikeBrokenMarkup, renderToolManual, TOOL_CALL_REMINDER } from './tools.js'
-import { collectAttachment } from './upload.js'
+import { collectAttachment, extractCloudFileRefs } from './upload.js'
 import { postChat, UpstreamError } from './wire.js'
 
 /**
@@ -138,6 +139,9 @@ function normalizeUpstreamError(error) {
     if (error.code === OVER_LIMIT_CODE) {
       return failure('这一轮的内容超过了该模型的输入上限（10030301）', 'CONTEXT_WINDOW_EXCEEDED', 400)
     }
+    if (error.status === 429) {
+      return failure(error.message || '请求过于频繁（429），请稍后再试', 'RATE_LIMIT', 429)
+    }
     return failure(error.message, 'UPSTREAM_ERROR', error.status >= 400 ? error.status : 502)
   }
   if (error?.name === 'AbortError') return failure('请求已取消', 'ABORTED')
@@ -212,9 +216,10 @@ class TurnStream {
  * Kept separate from the adapter class so the queue, the retry loop and the
  * chunk translation can be read in one place.
  */
-async function* runTurn({ authorization, options, modelCode, thinking, modelInfo, resolveAttachment, localSessionId }) {
+async function* runTurn({ authorization, options, modelCode, thinking, webSearch = true, modelInfo, resolveAttachment, localSessionId }) {
   const messages = options.messages ?? []
-  const sessionKey = localSessionId ? `${localSessionId}|${options.purpose ?? 'chat'}` : ''
+  const accountFp = authorizationFingerprint(authorization)
+  const sessionKey = localSessionId ? `${accountFp}|${localSessionId}|${options.purpose ?? 'chat'}` : ''
   let upstreamSessionId = recallUpstreamSession(sessionKey) ?? ''
   const tools = options.tools ?? []
   const toolManual = renderToolManual(tools)
@@ -260,7 +265,7 @@ async function* runTurn({ authorization, options, modelCode, thinking, modelInfo
       // the headers, but let the SSE bodies stream concurrently.
       response = await runAccountExclusive(authorization, async () => {
         if (options.signal?.aborted) throw failure('请求已取消', 'ABORTED')
-        await ensureActiveModel({ authorization, modelCode, thinking, signal: options.signal })
+        await ensureActiveModel({ authorization, modelCode, thinking, webSearch, signal: options.signal })
         const opened = await postChat({
           authorization,
           userId,
@@ -268,8 +273,7 @@ async function* runTurn({ authorization, options, modelCode, thinking, modelInfo
           dialogue: dialogueText,
           prompt: promptText,
           thinking,
-          // The app's own default is on, and a search citation costs nothing here.
-          webSearch: true,
+          webSearch: !!webSearch,
           attachment,
           signal: options.signal,
         })
@@ -311,6 +315,7 @@ async function* runTurn({ authorization, options, modelCode, thinking, modelInfo
     let streamError = ''
     let streamCode = ''
 
+    let yieldedAny = false
     for await (const payload of readSse(response.body)) {
       const frame = parseFrame(payload)
       if (!frame || frame.skip) continue
@@ -348,17 +353,22 @@ async function* runTurn({ authorization, options, modelCode, thinking, modelInfo
         }
       }
       // Publish what this read produced while the socket stays open.
-      for (const chunk of stream.drain()) yield chunk
+      for (const chunk of stream.drain()) {
+        yieldedAny = true
+        yield chunk
+      }
     }
 
     // A frame error can arrive after prose; it still fails the turn, because a
     // half answer presented as a whole one is worse than an error.
     if (streamError) {
-      if (streamCode === OVER_LIMIT_CODE && !emitted && attempt === 0 && budget > 4000) {
+      if (streamCode === OVER_LIMIT_CODE && !emitted && !yieldedAny && attempt === 0 && budget > 4000) {
         budget = Math.max(2000, Math.floor(budget / 2))
         continue
       }
-      throw normalizeUpstreamError(new UpstreamError(streamError, { code: streamCode, status: 502 }))
+      const err = normalizeUpstreamError(new UpstreamError(streamError, { code: streamCode, status: 502 }))
+      err.emitted = emitted || yieldedAny
+      throw err
     }
 
     const tail = splitter.flush()
@@ -542,15 +552,29 @@ export const PROVIDER_ID = 'mcloud'
  * account reports, so the model picker offers only switchable models.
  */
 export class MCloudAdapter extends LlmAdapter {
-  constructor({ displayName, readCredential, attachments, enabledModels, visionOf }) {
+  constructor({ displayName, readCredential, readCandidates, autoFailover, webSearchEnabled, onAccountFailure, attachments, enabledModels, visionOf }) {
     super()
     this.displayName = displayName
     this.readCredential = readCredential
+    // 可选多账号候选列表读取器：返回按优先级排列的可用账号 [{ id, label, authorization }]。
+    this.readCandidates = readCandidates
+    this.autoFailover = autoFailover
+    this.webSearchEnabled = webSearchEnabled
+    this.onAccountFailure = onAccountFailure
     this.attachments = attachments
     // 模型选择器白名单：返回 string[]，空数组表示全部。
     this.enabledModels = enabledModels
     // 模态判定（代号/名称 → 是否视觉），由 Host 注入以共享同一套规则。
     this.visionOf = visionOf
+  }
+
+  async _resolveCandidates(preferredAccountId = '') {
+    if (typeof this.readCandidates === 'function') {
+      const list = await this.readCandidates({ preferredAccountId }) || []
+      if (list.length > 0) return list
+    }
+    const primary = await this.readCredential()
+    return [primary]
   }
 
   providerInfo(provider) {
@@ -568,8 +592,13 @@ export class MCloudAdapter extends LlmAdapter {
   async listModels(provider) {
     let models = []
     try {
-      const { authorization } = await this.readCredential()
-      models = await accountModels({ authorization })
+      const candidates = await this._resolveCandidates()
+      for (const candidate of candidates) {
+        try {
+          models = await accountModels({ authorization: candidate.authorization })
+          if (models.length) break
+        } catch { /* try next candidate */ }
+      }
     } catch {
       models = fallbackModels()
     }
@@ -590,37 +619,20 @@ export class MCloudAdapter extends LlmAdapter {
       }))
   }
 
-  /**
-   * Describe one model, including the context it can actually take and its
-   * reasoning levels.
-   *
-   * `context` is not optional. DSH measures a conversation against a model's
-   * context capacity before switching to it, and a route that reports none makes
-   * every switch fail with `MODEL_SWITCH_COMPACTION_FAILED` — the model refuses
-   * to be selected at all. So the ceiling has to be published, and published
-   * honestly.
-   *
-   * The gateway's own number is `maxInputLength`, measured in **characters of
-   * the current turn**, not tokens of the whole conversation. Two conversions
-   * make it a usable window:
-   *
-   * - The plugin sends history in `prompt`, which is not length-checked, so the
-   *   window it can serve is much larger than the checked slot. Memory spent on
-   *   history is what keeps a long conversation coherent.
-   * - A character is not a token. Chinese text runs about one token per
-   *   character, Latin about one per four, so a conservative 1.5 characters per
-   *   token is used: it never over-promises, which is the only direction that
-   *   matters here.
-   */
   async resolveModel(provider, model) {
     let entry
     try {
-      const { authorization } = await this.readCredential()
-      const models = await accountModels({ authorization })
-      entry = models.find((candidate) => candidate.code === model)
-        ?? fallbackModels().find((candidate) => candidate.code === model)
+      const candidates = await this._resolveCandidates()
+      for (const candidate of candidates) {
+        try {
+          const models = await accountModels({ authorization: candidate.authorization })
+          entry = models.find((candidateModel) => candidateModel.code === model)
+          if (entry) break
+        } catch { /* try next candidate */ }
+      }
+      if (!entry) entry = fallbackModels().find((candidateModel) => candidateModel.code === model)
     } catch {
-      entry = fallbackModels().find((candidate) => candidate.code === model)
+      entry = fallbackModels().find((candidateModel) => candidateModel.code === model)
     }
     const supportsThinking = thinkingCapable(entry)
     return {
@@ -634,47 +646,80 @@ export class MCloudAdapter extends LlmAdapter {
   }
 
   async *stream(options) {
-    const { authorization } = await this.readCredential()
-    const modelCode = await resolveModelCode({ authorization, model: options.model, signal: options.signal })
-      .catch(() => '')
-    if (!modelCode) {
-      throw new LlmError(
-        `「${options.model}」不在这个账号的可用模型里；可用模型：${(await accountModels({ authorization }).catch(() => []))
-          .filter((model) => model.kind === 'chat').map((model) => model.code).join('、') || '未知'}`,
-        'MODEL_UNSUPPORTED',
-      )
-    }
-    const models = await accountModels({ authorization }).catch(() => [])
-    const modelInfo = models.find((candidate) => candidate.code === modelCode) ?? {}
-    // Thinking is two facts ANDed together. The model must have the capability
-    // bit, and the user must not have chosen `off`. An absent choice keeps the
-    // old behaviour (thinking on) rather than silently turning it off, because
-    // a caller that never touches the control still expects what it got before.
-    const capable = thinkingCapable(modelInfo)
-    const thinking = capable && options.reasoningEffort !== 'off'
+    const turnContent = currentTurnContent(options.messages)
+    const cloudRefs = extractCloudFileRefs(turnContent)
+    const preferredAccountId = cloudRefs.find((ref) => ref.accountId)?.accountId || ''
+    const allCandidates = await this._resolveCandidates(preferredAccountId)
+    const failoverOn = typeof this.autoFailover === 'function' ? this.autoFailover() !== false : true
+    const candidates = failoverOn ? allCandidates : allCandidates.slice(0, 1)
+    const webSearch = typeof this.webSearchEnabled === 'function' ? this.webSearchEnabled() !== false : true
 
-    try {
-      yield* runTurn({
-        authorization,
-        options,
-        localSessionId: options.sessionId,
-        modelCode,
-        thinking,
-        modelInfo,
-        resolveAttachment: this.attachments
-          ? ({ authorization: auth, options: turnOptions, signal }) =>
-            collectAttachment({
-              authorization: auth,
-              content: currentTurnContent(turnOptions.messages),
-              signal,
-              readImage: (ref, readSignal) => this.attachments.readImageRequest(ref, imageTarget(ref), readSignal),
-              fileHostPath: (ref) => this.attachments.fileHostPath?.(ref),
-            })
-          : undefined,
-      })
-    } catch (error) {
-      throw normalizeUpstreamError(error)
+    let lastError = null
+    for (let index = 0; index < candidates.length; index += 1) {
+      const candidate = candidates[index]
+      const authorization = candidate.authorization
+      const hasNext = index + 1 < candidates.length
+      const modelCode = await resolveModelCode({ authorization, model: options.model, signal: options.signal })
+        .catch(() => '')
+      if (!modelCode) {
+        const err = new LlmError(
+          `「${options.model}」不在这个账号的可用模型里；可用模型：${(await accountModels({ authorization }).catch(() => []))
+            .filter((model) => model.kind === 'chat').map((model) => model.code).join('、') || '未知'}`,
+          'MODEL_UNSUPPORTED',
+        )
+        lastError = err
+        if (hasNext && failoverOn) {
+          try { this.onAccountFailure?.(candidate, err) } catch { /* ignore */ }
+          continue
+        }
+        throw err
+      }
+      const models = await accountModels({ authorization }).catch(() => [])
+      const modelInfo = models.find((entry) => entry.code === modelCode) ?? {}
+      // Thinking is two facts ANDed together. The model must have the capability
+      // bit, and the user must not have chosen `off`. An absent choice keeps the
+      // old behaviour (thinking on) rather than silently turning it off, because
+      // a caller that never touches the control still expects what it got before.
+      const capable = thinkingCapable(modelInfo)
+      const thinking = capable && options.reasoningEffort !== 'off'
+      const shouldResolveAttachment = Boolean(this.attachments) || cloudRefs.length > 0
+
+      try {
+        yield* runTurn({
+          authorization,
+          options,
+          localSessionId: options.sessionId,
+          modelCode,
+          thinking,
+          webSearch,
+          modelInfo,
+          resolveAttachment: shouldResolveAttachment
+            ? ({ authorization: auth, options: turnOptions, signal }) =>
+              collectAttachment({
+                authorization: auth,
+                content: currentTurnContent(turnOptions.messages),
+                signal,
+                readImage: this.attachments
+                  ? (ref, readSignal) => this.attachments.readImageRequest(ref, imageTarget(ref), readSignal)
+                  : undefined,
+                fileHostPath: this.attachments
+                  ? (ref) => this.attachments.fileHostPath?.(ref)
+                  : undefined,
+              })
+            : undefined,
+        })
+        return
+      } catch (error) {
+        const normalized = normalizeUpstreamError(error)
+        lastError = normalized
+        if (hasNext && failoverOn && !error?.emitted && isFailoverError(normalized)) {
+          try { this.onAccountFailure?.(candidate, normalized) } catch { /* ignore */ }
+          continue
+        }
+        throw normalized
+      }
     }
+    if (lastError) throw lastError
   }
 }
 

@@ -1,7 +1,7 @@
 {
   "name": "dsh-mcloud-lingxi",
-  "version": "0.3.2",
-  "description": "移动云盘「灵犀」AI 与个人云盘接入 DeepSeek Harness：手机号登录、流式对话、五档思考、工具调用、图片与文档；内置个人云盘 5 个读写/分享/回收站工具、可视化云盘浏览面板与 /mcloud-ls 命令。",
+  "version": "0.4.0",
+  "description": "移动云盘「灵犀」AI 与个人云盘接入 DeepSeek Harness：多账号池与自动故障转移、令牌到期预警、可开关联网搜索、云盘文件直引提问与临时附件清理；内置 5 个带目录白名单隔离的云盘工具、可视化云盘面板（在线预览、批量移动复制、拖拽 512 MB 分片上传）与 /mcloud-ls 命令。",
   "author": "fufu10103",
   "type": "module",
   "main": "./index.js",
@@ -18,6 +18,7 @@
     "index.js",
     "client.js",
     "src",
+    "assets",
     "docs",
     "locale/*.json",
     "cordis.patch.yml",
